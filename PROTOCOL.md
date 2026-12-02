@@ -135,7 +135,7 @@ The client accepts an egress packet only from a source that a path of the group 
 
 A return pool is a range of return IPs, for example `via 94.184.45.48/28`. The base must be the network address of the range.
 
-The server picks one member of the pool for each egress packet. In the per-peer balance mode, all packets of one peer use one member. In the per-packet mode, each packet uses the next member. A pool has at most 16 members, and only a healthy member carries packets. If a pool has no healthy member, the server drops the packet and counts reason 15.
+The server picks one member of the pool for each egress packet. In the per-peer balance mode, all packets of one peer use one member. In the per-packet mode, a peer keeps its member while its packets flow. When the packets of a peer pause for more than 10 ms, the peer moves to the next healthy member. The first member of a peer is the one that the per-peer mode gives. That member is the hash of the peer token. A pool has at most 16 members, and only a healthy member carries packets. If a pool has no healthy member, the server drops the packet and counts reason 15.
 
 Every 2 seconds, the server sends one Echo Request to each host address of each pool range, up to 1024 addresses in each range. A /31 has two host addresses. In a larger range, the network address and the broadcast address are not host addresses. A host that replies within 1 second is live.
 
@@ -598,7 +598,7 @@ The client keeps one bucket for each ingress path slot. It keeps one bucket for 
 
 ### Per-member limits
 
-A packet on a per-member path starts with the member that the normal choice gives. That choice is the per-packet cursor or the per-peer hash. If that member has no room, the program tries the next members of the published list in order. A path with no member that has room has no room.
+A packet on a per-member path starts with the member that the normal choice gives. In the per-packet mode, that choice is the member of the peer's flowlet. In the per-peer mode, it is the per-peer hash. If that member has no room, the program tries the next members of the published list in order. A path with no member that has room has no room.
 
 ### Weights
 

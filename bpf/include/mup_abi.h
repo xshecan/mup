@@ -569,9 +569,11 @@ struct path_src_v1 {
  * up_reflect_v1 holds the reflect members of one client up path, by path slot.
  * The client reflects the upstream of the slot through the first count members,
  * which are the healthy members for the path. A single return IP is a pool of
- * one member. With MUP_FLAG_BALANCE_PER_PACKET the client steps a cursor for
- * each packet, and without it the client hashes the peer token to a member. The
- * client egress reads it when the slot has MUP_FLAG_UP_REFLECT.
+ * one member. Without MUP_FLAG_BALANCE_PER_PACKET the client hashes the peer
+ * token to a member. With it the client keeps the packets of a peer on one
+ * member while they come close together, and moves the peer to the next member
+ * after a pause (see flowlet_v1). The client egress reads it when the slot has
+ * MUP_FLAG_UP_REFLECT.
  */
 struct up_reflect_v1 {
 	__u32 count;
@@ -600,6 +602,56 @@ struct reflector_pool_v1 {
 	__u32 count;
 	__u64 healthy_mask;
 	__be32 addresses[MUP_MAX_POOL];
+};
+
+/*
+ * MUP_FLOWLET_GAP_NS is the pause that ends a flowlet of a peer. The members of
+ * a pool have delays that differ by a few ms, so packets that go through
+ * different members can overtake each other. The per-packet balance mode
+ * keeps the packets of a peer on one member while they come closer than this
+ * gap, and moves the peer to the next member after a longer pause. The
+ * packets before the pause have then left the old member.
+ */
+#define MUP_FLOWLET_GAP_NS (10ULL * 1000 * 1000)
+
+/*
+ * flowlet_v1 is the flowlet record of one peer on one pool in the per-packet
+ * balance mode. last_ns is the time of the last packet of the peer, and offset
+ * counts the pauses longer than MUP_FLOWLET_GAP_NS. A packet starts at member
+ * (hash of the peer token + offset) % count, the hash of the per-peer mode, so
+ * the first packet of a peer starts on its per-peer member. Then the walk to
+ * the next healthy member, or to the next member with room, goes on from
+ * there. The programs update the record without a lock. A race between CPUs
+ * can move a peer one member more, and does no other harm.
+ */
+struct flowlet_v1 {
+	__u64 last_ns;
+	__u32 offset;
+	__u32 padding;
+};
+
+/*
+ * up_flowlet_key_v1 names the flowlet of a peer on the ingress reflect pool of
+ * a client path slot, in up_reflect_flowlets.
+ */
+struct up_flowlet_key_v1 {
+	__u32 slot;
+	__u32 peer_token;
+};
+
+/*
+ * reflector_flowlet_key_v1 names the flowlet of a peer of a client on a return
+ * pool of the server, in reflector_flowlets. The pool of a route has its base
+ * and transport, and a path_id of 0. The pool of a down path has a base and a
+ * transport of 0, and the ID of the down path. The bandwidth room check and the
+ * member choice of one reply use the same key, so they see the same record.
+ */
+struct reflector_flowlet_key_v1 {
+	struct client_key_v1 client;
+	__be32 base;
+	__u16 peer_token;
+	__u8 transport;
+	__u8 path_id;
 };
 
 struct path_state_v1 {
@@ -646,6 +698,9 @@ _Static_assert(sizeof(struct path_return_v1) == 8, "path_return_v1 ABI");
 _Static_assert(sizeof(struct up_reflect_v1) == 72, "up_reflect_v1 ABI");
 _Static_assert(sizeof(struct reflector_key_v1) == 8, "reflector_key_v1 ABI");
 _Static_assert(sizeof(struct reflector_pool_v1) == 80, "reflector_pool_v1 ABI");
+_Static_assert(sizeof(struct flowlet_v1) == 16, "flowlet_v1 ABI");
+_Static_assert(sizeof(struct up_flowlet_key_v1) == 8, "up_flowlet_key_v1 ABI");
+_Static_assert(sizeof(struct reflector_flowlet_key_v1) == 24, "reflector_flowlet_key_v1 ABI");
 _Static_assert(sizeof(struct path_state_v1) == 8, "path_state_v1 ABI");
 _Static_assert(sizeof(struct duplicate_key_v1) == 48, "duplicate_key_v1 ABI");
 _Static_assert(sizeof(struct event_v1) == 32, "event_v1 ABI");

@@ -62,6 +62,15 @@ func TestMupCollectionSpec(t *testing.T) {
 		"server_path_counters":     {ebpf.PerCPUHash, 8192},
 		"client_rate_buckets":      {ebpf.Array, rateMemberBase + 8*MaxPool},
 		"server_rate_buckets":      {ebpf.Hash, 32768},
+		"up_reflect_flowlets":      {ebpf.LRUHash, 16384},
+		"reflector_flowlets":       {ebpf.LRUHash, 16384},
+	}
+	// The per-CPU cursors of the per-packet balance mode gave way to the
+	// flowlet maps.
+	for _, name := range []string{"up_reflect_cursor", "reflector_cursor"} {
+		if spec.Maps[name] != nil {
+			t.Errorf("map %q is still in the specification", name)
+		}
 	}
 	for name, want := range wantMaps {
 		m := spec.Maps[name]

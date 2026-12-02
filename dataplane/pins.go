@@ -18,7 +18,11 @@ package dataplane
 // server_down_paths and server_down_groups grew, and the buckets of
 // client_rate_buckets and server_rate_buckets start over with a fresh limit.
 // The client writes its buckets at each start, and the server creates them
-// again with the egress paths.
+// again with the egress paths. v0.5.7 replaced the per-CPU cursors
+// up_reflect_cursor and reflector_cursor of the per-packet balance mode with
+// the flowlet maps up_reflect_flowlets and reflector_flowlets. A new map needs
+// no entry here, and reconcilePinGeneration removes the pins of the old maps
+// with the rest of the pins of an old build.
 //
 // A pinned map that is not in this list must keep its layout, or the daemon
 // does not start over its old pin. TestChangedPinsAreRebuilt checks this

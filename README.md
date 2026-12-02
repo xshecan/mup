@@ -235,7 +235,7 @@ These rules apply:
 
 - An ICMP ingress route reflects. The client sends an Echo Request to the via host, with the server as the source. The via host then answers the server with an Echo Reply, and the server accepts the reply as the ingress.
 - A UDP ingress route forges the source. The client sends to the server with the via as the source, because a plain host does not reflect a UDP packet.
-- `via BASE/PREFIX`, with an optional `per-peer` or `per-packet` after it, reflects through a pool, as an egress route does. The default is `per-peer`.
+- `via BASE/PREFIX`, with an optional `per-peer` or `per-packet` after it, reflects through a pool, as an egress route does. The default is `per-peer`. With `per-packet`, a peer keeps its member while its packets flow. When the packets of a peer pause for more than 10 ms, the peer moves to the next healthy member. The first member of a peer is the one that `per-peer` gives.
 - A `via` on an ingress route is valid only in a group with `ingress` and `egress`. A symmetric route in `routes` keeps the return meaning of `via`.
 
 The client sends each REGISTER reflected through every member, so the server registers one path for each member that reflects. The client keeps the members whose ACK comes back, and spreads the ingress over them. A member that stops reflecting loses its registration and drops out, so the path carries no ingress through a dead member.

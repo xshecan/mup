@@ -459,23 +459,6 @@ func assertBridgeViaWrapper(t *testing.T, frame []byte, member netip.Addr, proto
 	return append(bytes.Clone(frame[:14]), inner...)
 }
 
-// setReflectorCursor sets the per-packet cursor on every CPU, so the next
-// reply takes the same member wherever the test runs.
-func setReflectorCursor(t *testing.T, collection *ebpf.Collection, value uint32) {
-	t.Helper()
-	cpus, err := ebpf.PossibleCPU()
-	if err != nil {
-		t.Fatalf("possible CPUs: %v", err)
-	}
-	values := make([]uint32, cpus)
-	for index := range values {
-		values[index] = value
-	}
-	if err := collection.Maps["reflector_cursor"].Update(uint32(0), values, ebpf.UpdateAny); err != nil {
-		t.Fatalf("update reflector cursor: %v", err)
-	}
-}
-
 // With BRIDGE_VIA, the server applies the return IP to the leg to the bridge.
 // The wrapper leaves from the return IP, and the bridge gets the direct reply
 // from its own address.
@@ -490,16 +473,17 @@ func TestServerWrapsTheReplyOfABridgeViaFromTheReturnIP(t *testing.T) {
 	assertUDPHeader(t, inner, bridgeAddress, ingressClient, 9300, 51821)
 }
 
-// A per-packet pool on a bridge via path spreads the wrappers over its
-// members, and the inner reply stays the direct reply from the bridge.
+// A per-packet pool on a bridge via path sends the wrapper from the member of
+// the flowlet of the peer, and the inner reply stays the direct reply from the
+// bridge.
 func TestServerSpreadsTheWrappersOfABridgeViaOverThePool(t *testing.T) {
 	collection := egressBridgeViaCollection(t, protocol.TransportUDP, true, egressMemberA, egressMemberB)
 	defer collection.Close()
-	for cursor, member := range []netip.Addr{egressMemberA, egressMemberB} {
-		setReflectorCursor(t, collection, uint32(cursor))
+	for index, member := range []netip.Addr{egressMemberA, egressMemberB} {
+		setEgressFlowlet(t, collection, 0, 9, uint32(index), 2)
 		result, output := targetReply(t, collection)
 		if result != tcActOK && result != tcActRedirect {
-			t.Fatalf("reply %d: return value = %d, want pass or redirect", cursor, int32(result))
+			t.Fatalf("reply %d: return value = %d, want pass or redirect", index, int32(result))
 		}
 		inner := assertBridgeViaWrapper(t, output, member, protocol.IPProtocolUDP)
 		assertUDPHeader(t, inner, bridgeAddress, ingressClient, 9300, 51821)
@@ -579,16 +563,16 @@ func TestServerReflectsTheWrapperOfAnICMPBridgeViaOffTheMember(t *testing.T) {
 	}
 }
 
-// A pool on an ICMP bridge via path spreads the reflected wrappers over its
-// members.
+// A per-packet pool on an ICMP bridge via path reflects the wrapper off the
+// member of the flowlet of the peer.
 func TestServerSpreadsTheEchoWrappersOfAnICMPBridgeViaOverThePool(t *testing.T) {
 	collection := egressBridgeViaCollection(t, protocol.TransportICMP, true, egressMemberA, egressMemberB)
 	defer collection.Close()
-	for cursor, member := range []netip.Addr{egressMemberA, egressMemberB} {
-		setReflectorCursor(t, collection, uint32(cursor))
+	for index, member := range []netip.Addr{egressMemberA, egressMemberB} {
+		setEgressFlowlet(t, collection, 0, 9, uint32(index), 2)
 		result, output := targetReply(t, collection)
 		if result != tcActOK && result != tcActRedirect {
-			t.Fatalf("reply %d: return value = %d, want pass or redirect", cursor, int32(result))
+			t.Fatalf("reply %d: return value = %d, want pass or redirect", index, int32(result))
 		}
 		assertBridgeEchoReply(t, assertBridgeEchoWrapper(t, output, member))
 	}

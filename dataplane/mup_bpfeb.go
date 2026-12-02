@@ -124,6 +124,13 @@ type mupEventLimitV1 struct {
 	WindowStartedNs uint64
 }
 
+type mupFlowletV1 struct {
+	_       structs.HostLayout
+	LastNs  uint64
+	Offset  uint32
+	Padding uint32
+}
+
 type mupPathConfigV1 struct {
 	_             structs.HostLayout
 	DestinationIp uint32
@@ -216,6 +223,15 @@ type mupRateBucketV1 struct {
 	BurstNs uint64
 }
 
+type mupReflectorFlowletKeyV1 struct {
+	_         structs.HostLayout
+	Client    mupClientKeyV1
+	Base      uint32
+	PeerToken uint16
+	Transport uint8
+	PathId    uint8
+}
+
 type mupReflectorKeyV1 struct {
 	_         structs.HostLayout
 	Base      uint32
@@ -265,7 +281,7 @@ type mupRegistrationValueV1 struct {
 
 type mupSendScratch struct {
 	_     structs.HostLayout
-	Words [26]uint64
+	Words [31]uint64
 }
 
 type mupServerConfigV1 struct {
@@ -321,6 +337,12 @@ type mupTargetIngressV1 struct {
 	Padding [2]uint8
 }
 
+type mupUpFlowletKeyV1 struct {
+	_         structs.HostLayout
+	Slot      uint32
+	PeerToken uint32
+}
+
 type mupUpReflectV1 struct {
 	_       structs.HostLayout
 	Count   uint32
@@ -358,7 +380,7 @@ const (
 	mupMapPathGroups               = "path_groups"
 	mupMapPathReturns              = "path_returns"
 	mupMapPathState                = "path_state"
-	mupMapReflectorCursor          = "reflector_cursor"
+	mupMapReflectorFlowlets        = "reflector_flowlets"
 	mupMapReflectorPools           = "reflector_pools"
 	mupMapRegisteredPaths          = "registered_paths"
 	mupMapRegistrationByKey        = "registration_by_key"
@@ -373,7 +395,7 @@ const (
 	mupMapServerRouteByPort        = "server_route_by_port"
 	mupMapStats                    = "stats"
 	mupMapTargetIngress            = "target_ingress"
-	mupMapUpReflectCursor          = "up_reflect_cursor"
+	mupMapUpReflectFlowlets        = "up_reflect_flowlets"
 	mupMapUpReflectMembers         = "up_reflect_members"
 	mupProgMupBridgeIngress        = "mup_bridge_ingress"
 	mupProgMupClientIngress        = "mup_client_ingress"
@@ -466,7 +488,7 @@ type mupMapSpecs struct {
 	PathGroups            *ebpf.MapSpec `ebpf:"path_groups"`
 	PathReturns           *ebpf.MapSpec `ebpf:"path_returns"`
 	PathState             *ebpf.MapSpec `ebpf:"path_state"`
-	ReflectorCursor       *ebpf.MapSpec `ebpf:"reflector_cursor"`
+	ReflectorFlowlets     *ebpf.MapSpec `ebpf:"reflector_flowlets"`
 	ReflectorPools        *ebpf.MapSpec `ebpf:"reflector_pools"`
 	RegisteredPaths       *ebpf.MapSpec `ebpf:"registered_paths"`
 	RegistrationByKey     *ebpf.MapSpec `ebpf:"registration_by_key"`
@@ -481,7 +503,7 @@ type mupMapSpecs struct {
 	ServerRouteByPort     *ebpf.MapSpec `ebpf:"server_route_by_port"`
 	Stats                 *ebpf.MapSpec `ebpf:"stats"`
 	TargetIngress         *ebpf.MapSpec `ebpf:"target_ingress"`
-	UpReflectCursor       *ebpf.MapSpec `ebpf:"up_reflect_cursor"`
+	UpReflectFlowlets     *ebpf.MapSpec `ebpf:"up_reflect_flowlets"`
 	UpReflectMembers      *ebpf.MapSpec `ebpf:"up_reflect_members"`
 }
 
@@ -536,7 +558,7 @@ type mupMaps struct {
 	PathGroups            *ebpf.Map `ebpf:"path_groups"`
 	PathReturns           *ebpf.Map `ebpf:"path_returns"`
 	PathState             *ebpf.Map `ebpf:"path_state"`
-	ReflectorCursor       *ebpf.Map `ebpf:"reflector_cursor"`
+	ReflectorFlowlets     *ebpf.Map `ebpf:"reflector_flowlets"`
 	ReflectorPools        *ebpf.Map `ebpf:"reflector_pools"`
 	RegisteredPaths       *ebpf.Map `ebpf:"registered_paths"`
 	RegistrationByKey     *ebpf.Map `ebpf:"registration_by_key"`
@@ -551,7 +573,7 @@ type mupMaps struct {
 	ServerRouteByPort     *ebpf.Map `ebpf:"server_route_by_port"`
 	Stats                 *ebpf.Map `ebpf:"stats"`
 	TargetIngress         *ebpf.Map `ebpf:"target_ingress"`
-	UpReflectCursor       *ebpf.Map `ebpf:"up_reflect_cursor"`
+	UpReflectFlowlets     *ebpf.Map `ebpf:"up_reflect_flowlets"`
 	UpReflectMembers      *ebpf.Map `ebpf:"up_reflect_members"`
 }
 
@@ -582,7 +604,7 @@ func (m *mupMaps) Close() error {
 		m.PathGroups,
 		m.PathReturns,
 		m.PathState,
-		m.ReflectorCursor,
+		m.ReflectorFlowlets,
 		m.ReflectorPools,
 		m.RegisteredPaths,
 		m.RegistrationByKey,
@@ -597,7 +619,7 @@ func (m *mupMaps) Close() error {
 		m.ServerRouteByPort,
 		m.Stats,
 		m.TargetIngress,
-		m.UpReflectCursor,
+		m.UpReflectFlowlets,
 		m.UpReflectMembers,
 	)
 }

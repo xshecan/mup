@@ -141,13 +141,17 @@ struct {
 	__type(value, struct up_reflect_v1);
 } up_reflect_members SEC(".maps");
 
+/*
+ * up_reflect_flowlets holds the flowlet of each peer on each ingress reflect
+ * pool with the per-packet balance mode. An idle peer leaves it in time.
+ */
 struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 16384);
 	MUP_PINNED;
-	__type(key, __u32);
-	__type(value, __u32);
-} up_reflect_cursor SEC(".maps");
+	__type(key, struct up_flowlet_key_v1);
+	__type(value, struct flowlet_v1);
+} up_reflect_flowlets SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
@@ -165,13 +169,18 @@ struct {
 	__type(value, struct reflector_pool_v1);
 } reflector_pools SEC(".maps");
 
+/*
+ * reflector_flowlets holds the flowlet of each peer of a client on each return
+ * pool with the per-packet balance mode: the pool of a route and the pool of a
+ * down path. An idle peer leaves it in time.
+ */
 struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 16384);
 	MUP_PINNED;
-	__type(key, __u32);
-	__type(value, __u32);
-} reflector_cursor SEC(".maps");
+	__type(key, struct reflector_flowlet_key_v1);
+	__type(value, struct flowlet_v1);
+} reflector_flowlets SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -401,6 +410,13 @@ struct send_scratch_layout {
 		struct down_group_key_v1 group_key;
 	};
 	__u64 plan_members;
+	/*
+	 * The key of a flowlet in reflector_flowlets, and a new flowlet record
+	 * for it. A map key and a map value can be in map memory, so a flowlet
+	 * takes no stack of a function that the server ingress program calls.
+	 */
+	struct reflector_flowlet_key_v1 flowlet_key;
+	struct flowlet_v1 flowlet;
 	/*
 	 * The running values of mup_client_plan and mup_down_plan. They live
 	 * here and not in registers, so the states of the verifier at each step
@@ -741,6 +757,61 @@ static __always_inline int mup_src_match(const struct path_src_v1 *src,
 }
 
 /*
+ * mup_peer_hash is the hash of a peer token that the per-peer balance mode of a
+ * pool uses: the member of a peer is the hash modulo the member count.
+ */
+static __always_inline __u32 mup_peer_hash(__u32 peer_token)
+{
+	__u32 hash = peer_token * 0x9e3779b1U;
+
+	return hash ^ (hash >> 16);
+}
+
+/*
+ * mup_flowlet_step moves the flowlet record of a peer at now and returns its
+ * offset. A pause longer than MUP_FLOWLET_GAP_NS since the last packet moves
+ * the peer to the next member. The difference of the times is signed, so a
+ * later time that another CPU wrote does not count as a pause.
+ */
+static __always_inline __u32 mup_flowlet_step(struct flowlet_v1 *flowlet,
+					      __u64 now)
+{
+	if ((__s64)(now - flowlet->last_ns) > (__s64)MUP_FLOWLET_GAP_NS)
+		flowlet->offset += 1;
+	flowlet->last_ns = now;
+	return flowlet->offset;
+}
+
+/*
+ * mup_up_flowlet returns the start of peer peer_token on the ingress reflect
+ * pool of client path slot index in the per-packet balance mode: the per-peer
+ * hash plus the flowlet offset of the peer. The start modulo the member count
+ * is the member. It records the packet in up_reflect_flowlets, and the first
+ * packet of a peer creates its record with the offset 0. The room check of a
+ * bandwidth limit per member and the member choice of one packet both call it
+ * with the same key, so the second call sees no pause and returns the same
+ * start. The verifier checks this global function once.
+ */
+__attribute__((noinline)) __u32 mup_up_flowlet(__u32 index, __u32 peer_token)
+{
+	struct up_flowlet_key_v1 key = {};
+	struct flowlet_v1 *flowlet;
+	__u64 now = bpf_ktime_get_ns();
+
+	key.slot = index & 7;
+	key.peer_token = peer_token;
+	flowlet = bpf_map_lookup_elem(&up_reflect_flowlets, &key);
+	if (!flowlet) {
+		struct flowlet_v1 fresh = { .last_ns = now };
+
+		bpf_map_update_elem(&up_reflect_flowlets, &key, &fresh,
+				    BPF_NOEXIST);
+		return mup_peer_hash(peer_token);
+	}
+	return mup_peer_hash(peer_token) + mup_flowlet_step(flowlet, now);
+}
+
+/*
  * apply_up_reflect reflects the upstream of an up path through a member of its
  * pool, when the slot has an up_reflect_members entry. It picks a member by the
  * balance mode, and it rewrites a local copy of the path. On an ICMP path the
@@ -756,7 +827,6 @@ static __always_inline void apply_up_reflect(__u32 index,
 					     __u32 peer_token, __u32 member_code)
 {
 	struct up_reflect_v1 *reflect;
-	__u32 cursor_key = 0;
 	__be32 member = 0;
 	__be32 server;
 	__u32 count;
@@ -770,18 +840,16 @@ static __always_inline void apply_up_reflect(__u32 index,
 		return;
 	if (member_code) {
 		slot = member_code - 1;
-	} else if (reflect->flags & MUP_FLAG_BALANCE_PER_PACKET) {
-		__u32 *cursor = bpf_map_lookup_elem(&up_reflect_cursor,
-						    &cursor_key);
-
-		if (!cursor)
-			return;
-		slot = (*cursor)++ % count;
 	} else {
-		__u32 hash = peer_token * 0x9e3779b1U;
-
-		hash ^= hash >> 16;
-		slot = hash % count;
+		/*
+		 * The per-peer mode hashes the peer token to a member. The
+		 * per-packet mode adds the flowlet offset of the peer, so the
+		 * peer stays on a member until it pauses.
+		 */
+		if (reflect->flags & MUP_FLAG_BALANCE_PER_PACKET)
+			slot = mup_up_flowlet(index, peer_token) % count;
+		else
+			slot = mup_peer_hash(peer_token) % count;
 	}
 #pragma clang loop unroll(full)
 	for (int member_index = 0; member_index < MUP_MAX_POOL; member_index++) {
@@ -865,7 +933,6 @@ static __always_inline int client_path_room(__u32 index, __u32 bytes,
 	struct up_reflect_v1 *reflect;
 	__u32 key = index & 7;
 	__u32 base = MUP_RATE_MEMBER_BASE + key * MUP_MAX_POOL;
-	__u32 cursor_key = 0;
 	__u32 count;
 	__u32 start;
 	__u8 limit;
@@ -884,19 +951,11 @@ static __always_inline int client_path_room(__u32 index, __u32 bytes,
 	count = reflect ? reflect->count & 31 : 0;
 	if (count == 0 || count > MUP_MAX_POOL)
 		return client_bucket_take(base, bytes, now) ? 0 : -1;
-	if (reflect->flags & MUP_FLAG_BALANCE_PER_PACKET) {
-		__u32 *cursor = bpf_map_lookup_elem(&up_reflect_cursor,
-						    &cursor_key);
-
-		if (!cursor)
-			return 0;
-		start = (*cursor)++ % count;
-	} else {
-		__u32 hash = peer_token * 0x9e3779b1U;
-
-		hash ^= hash >> 16;
-		start = hash % count;
-	}
+	/* The start of apply_up_reflect, with the same flowlet key. */
+	if (reflect->flags & MUP_FLAG_BALANCE_PER_PACKET)
+		start = mup_up_flowlet(key, peer_token) % count;
+	else
+		start = mup_peer_hash(peer_token) % count;
 	/*
 	 * The loop is unrolled, so each step is a constant that the verifier
 	 * compares with count, and the walk ends after MUP_MAX_POOL steps.
@@ -2242,41 +2301,122 @@ int mup_client_ingress(struct __sk_buff *skb)
 }
 
 /*
- * pick_reflector chooses one healthy address from the pool with base base and
- * transport transport.
- * The per-peer mode hashes the peer token to a slot, and the per-packet mode
- * steps a per-CPU cursor. Both start at a slot and walk to the next healthy
- * slot. It returns 0 when the pool is missing or has no healthy address.
+ * reflector_flowlet_key writes the key of a flowlet in reflector_flowlets to
+ * scratch: the pool of a route has its base and transport, and the pool of a
+ * down path has a base and a transport of 0 and its ID.
  */
-__attribute__((noinline)) __be32 pick_reflector(__be32 base, __u8 transport,
-						__u8 flags, __u32 peer_token)
+static __always_inline void
+reflector_flowlet_key(struct send_scratch_layout *scratch, __u32 advertised_ip,
+		      __u64 instance_nonce, __be32 base, __u32 transport,
+		      __u32 path_id, __u32 peer_token)
+{
+	scratch->flowlet_key.client.advertised_ip = advertised_ip;
+	scratch->flowlet_key.client.padding = 0;
+	scratch->flowlet_key.client.instance_nonce = instance_nonce;
+	scratch->flowlet_key.base = base;
+	scratch->flowlet_key.peer_token = peer_token & MUP_MAX_PEER_TOKEN;
+	scratch->flowlet_key.transport = transport;
+	scratch->flowlet_key.path_id = path_id & 7;
+}
+
+/*
+ * reflector_flowlet_start returns the start of the peer and the pool in
+ * flowlet_key of scratch in the per-packet balance mode: the per-peer hash
+ * plus the flowlet offset of the peer. The start modulo the member count is
+ * the member. It records the packet in reflector_flowlets, and the first
+ * packet of a peer creates its record with the offset 0. The time and the new
+ * record wait in scratch, so no value but scratch lives over the helper calls.
+ */
+static __always_inline __u32
+reflector_flowlet_start(struct send_scratch_layout *scratch)
+{
+	struct flowlet_v1 *flowlet;
+
+	scratch->flowlet.last_ns = bpf_ktime_get_ns();
+	scratch->flowlet.offset = 0;
+	scratch->flowlet.padding = 0;
+	flowlet = bpf_map_lookup_elem(&reflector_flowlets, &scratch->flowlet_key);
+	if (!flowlet) {
+		bpf_map_update_elem(&reflector_flowlets, &scratch->flowlet_key,
+				    &scratch->flowlet, BPF_NOEXIST);
+		return mup_peer_hash(MUP_PLAN(scratch, flowlet_key.peer_token));
+	}
+	return mup_peer_hash(MUP_PLAN(scratch, flowlet_key.peer_token)) +
+	       mup_flowlet_step(flowlet, MUP_PLAN(scratch, flowlet.last_ns));
+}
+
+/*
+ * mup_down_flowlet returns the start of peer peer_token on the pool of a down
+ * path in the per-packet balance mode, as reflector_flowlet_start does. The
+ * caller writes the key of the down path to key of send_scratch first:
+ * down_send_core does for the member choice, and down_path_room does in
+ * bucket_key, which shares its place, for the room check of a bandwidth limit
+ * per member. Both build the same flowlet key for one reply, so the second
+ * call sees no pause and returns the same start. The call takes one argument,
+ * because each argument that lives over a call in the server ingress program
+ * can need its stack, and that program has none to spare. The verifier checks
+ * this global function once.
+ */
+__attribute__((noinline)) __u32 mup_down_flowlet(__u32 peer_token)
+{
+	struct send_scratch_layout *scratch;
+	__u32 scratch_key = 0;
+
+	scratch = bpf_map_lookup_elem(&send_scratch, &scratch_key);
+	if (!scratch)
+		return 0;
+	reflector_flowlet_key(scratch, MUP_PLAN(scratch, key.client.advertised_ip),
+			      MUP_PLAN(scratch, key.client.instance_nonce), 0,
+			      0, MUP_PLAN(scratch, key.path_id), peer_token);
+	return reflector_flowlet_start(scratch);
+}
+
+/*
+ * pick_reflector chooses one healthy address from the pool with base base and
+ * the transport in bits 0 to 7 of kind, for a peer of a client. The flags of
+ * the route are in bits 8 to 15 of kind. The per-peer mode hashes the peer
+ * token to a slot, and the per-packet mode adds the flowlet offset of the peer
+ * on the pool, so the replies of a peer stay on one slot until it pauses. Both
+ * start at a slot and walk to the next healthy slot. It returns 0 when the
+ * pool is missing or has no healthy address.
+ */
+__attribute__((noinline)) __be32 pick_reflector(__be32 base, __u32 kind,
+						__u32 peer_token,
+						__u32 advertised_ip,
+						__u64 instance_nonce)
 {
 	struct reflector_key_v1 key = {};
 	struct reflector_pool_v1 *pool;
-	__u32 cursor_key = 0;
 	__u32 count;
 	__u32 slot;
 	__u32 min_dist;
 
 	key.base = base;
-	key.transport = transport;
+	key.transport = kind & 0xff;
+	/*
+	 * The flowlet comes before the pool lookup, so the pointer to the pool
+	 * does not live over its helper calls.
+	 */
+	if ((kind >> 8) & MUP_FLAG_BALANCE_PER_PACKET) {
+		struct send_scratch_layout *scratch;
+		__u32 scratch_key = 0;
+
+		scratch = bpf_map_lookup_elem(&send_scratch, &scratch_key);
+		if (!scratch)
+			return 0;
+		reflector_flowlet_key(scratch, advertised_ip, instance_nonce,
+				      base, kind & 0xff, 0, peer_token);
+		slot = reflector_flowlet_start(scratch);
+	} else {
+		slot = mup_peer_hash(peer_token);
+	}
 	pool = bpf_map_lookup_elem(&reflector_pools, &key);
 	if (!pool)
 		return 0;
 	count = pool->count;
 	if (count == 0 || count > MUP_MAX_POOL)
 		return 0;
-	if (flags & MUP_FLAG_BALANCE_PER_PACKET) {
-		__u32 *cursor = bpf_map_lookup_elem(&reflector_cursor,
-						    &cursor_key);
-		if (!cursor)
-			return 0;
-		slot = (*cursor)++ % count;
-	} else {
-		__u32 hash = peer_token * 0x9e3779b1U;
-		hash ^= hash >> 16;
-		slot = hash % count;
-	}
+	slot %= count;
 	/*
 	 * Pick the healthy reflector at slot, or the next healthy one after it.
 	 * The loop is unrolled so the array index is a compile-time constant, and
@@ -2340,11 +2480,10 @@ static __always_inline int down_bucket_take(struct send_scratch_layout *scratch,
  * plan values in scratch, so they need no stack.
  */
 static __always_inline int down_path_room(struct send_scratch_layout *scratch,
-					  __u32 path_id, __u32 *zero_key)
+					  __u32 path_id)
 {
 	struct down_path_v1 *path;
 	__u32 count;
-	__u32 start;
 	__u8 limit;
 
 	__builtin_memset(&scratch->bucket_key, 0, sizeof(scratch->bucket_key));
@@ -2366,30 +2505,26 @@ static __always_inline int down_path_room(struct send_scratch_layout *scratch,
 	/* down_send_core drops the reply of a pool without members. */
 	if (count == 0 || count > MUP_MAX_POOL)
 		return 0;
-	if (path->flags & MUP_FLAG_BALANCE_PER_PACKET) {
-		__u32 *cursor;
-
-		/* The key of the cursor is the zero key of the caller. */
-		cursor = bpf_map_lookup_elem(&reflector_cursor, zero_key);
-		if (!cursor)
-			return 0;
-		start = (*cursor)++ % count;
-	} else {
-		__u32 hash = MUP_PLAN(scratch, plan_token) * 0x9e3779b1U;
-
-		hash ^= hash >> 16;
-		start = hash % count;
-	}
 	/*
 	 * The walk keeps its place in scratch, because a value in a register
-	 * goes to the stack at each helper call. The loop is not unrolled, so
-	 * the function holds one copy of the bucket code. Its bound is the
-	 * constant MUP_MAX_POOL, which the verifier can see: a step past the
-	 * list is skipped, not a break, so the compiler does not replace the
-	 * bound with the count.
+	 * goes to the stack at each helper call. The start is the one of
+	 * down_send_core: the hash of the peer token, plus the flowlet offset
+	 * in the per-packet mode, with the same flowlet key.
 	 */
-	scratch->plan_walk = start;
 	scratch->plan_count = count;
+	if (path->flags & MUP_FLAG_BALANCE_PER_PACKET)
+		scratch->plan_walk =
+			mup_down_flowlet(MUP_PLAN(scratch, plan_token));
+	else
+		scratch->plan_walk = mup_peer_hash(MUP_PLAN(scratch, plan_token));
+	scratch->plan_walk = MUP_PLAN(scratch, plan_walk) %
+			     MUP_PLAN(scratch, plan_count);
+	/*
+	 * The loop is not unrolled, so the function holds one copy of the
+	 * bucket code. Its bound is the constant MUP_MAX_POOL, which the
+	 * verifier can see: a step past the list is skipped, not a break, so
+	 * the compiler does not replace the bound with the count.
+	 */
 #pragma clang loop unroll(disable)
 	for (__u32 step = 0; step < MUP_MAX_POOL; step++) {
 		__u32 member;
@@ -2531,7 +2666,7 @@ __attribute__((noinline)) int mup_down_plan(void)
 		if (!((MUP_PLAN(scratch, plan_usable) >> index) & 1))
 			continue;
 		if ((MUP_PLAN(scratch, plan_limit) >> index) & 1)
-			code = down_path_room(scratch, index, &scratch_key);
+			code = down_path_room(scratch, index);
 		if (code < 0)
 			continue;
 		if (MUP_PLAN(scratch, plan_mode) != MUP_MODE_BURST) {
@@ -2574,7 +2709,7 @@ static __always_inline int down_send_core(struct __sk_buff *skb,
 	__u32 peer_token = (meta >> MUP_DOWN_META_TOKEN_SHIFT) & MUP_MAX_PEER_TOKEN;
 	__u32 member_code = (meta >> MUP_DOWN_META_MEMBER_SHIFT) & 0x1f;
 	__u16 listen_port = meta & 0xffff;
-	__u32 cursor_key = 0;
+	__u32 scratch_key = 0;
 	__be32 member = 0;
 	__be32 via_member = 0;
 	__be32 source_ip;
@@ -2593,7 +2728,7 @@ static __always_inline int down_send_core(struct __sk_buff *skb,
 	*packet = (struct mup_packet){};
 	if (parse_ipv4_l4(skb, packet) != MUP_DROP_NONE)
 		return clone ? MUP_BURST_FAILED : TC_ACT_SHOT;
-	scratch = bpf_map_lookup_elem(&send_scratch, &cursor_key);
+	scratch = bpf_map_lookup_elem(&send_scratch, &scratch_key);
 	if (!scratch) {
 		reason = MUP_DROP_MAP_INVARIANT;
 		goto fail;
@@ -2628,26 +2763,19 @@ static __always_inline int down_send_core(struct __sk_buff *skb,
 			goto fail;
 		}
 		/*
-		 * A limit per member chose the member already, and took the
-		 * step of the cursor.
+		 * A limit per member chose the member already, and recorded
+		 * the packet in the flowlet of the peer. Otherwise the per-peer
+		 * mode hashes the peer token to a member, and the per-packet
+		 * mode takes the start of the flowlet of the peer, so the
+		 * replies of a peer stay on one member until it pauses. The
+		 * key of the path is still in scratch for mup_down_flowlet.
 		 */
-		if (member_code) {
+		if (member_code)
 			slot = member_code - 1;
-		} else if (flags & MUP_FLAG_BALANCE_PER_PACKET) {
-			__u32 *cursor = bpf_map_lookup_elem(&reflector_cursor,
-							    &cursor_key);
-
-			if (!cursor) {
-				reason = MUP_DROP_MAP_INVARIANT;
-				goto fail;
-			}
-			slot = (*cursor)++ % count;
-		} else {
-			__u32 hash = peer_token * 0x9e3779b1U;
-
-			hash ^= hash >> 16;
-			slot = hash % count;
-		}
+		else if (flags & MUP_FLAG_BALANCE_PER_PACKET)
+			slot = mup_down_flowlet(peer_token) % count;
+		else
+			slot = mup_peer_hash(peer_token) % count;
 #pragma clang loop unroll(full)
 		for (int index = 0; index < MUP_MAX_POOL; index++) {
 			if ((__u32)index == slot)
@@ -3028,10 +3156,13 @@ static __always_inline int server_target_reply(
 	if (reverse->route_value.flags & MUP_FLAG_UP_REFLECT)
 		return count_and_drop(skb, MUP_DROP_NO_PATH);
 	if (reverse->route_value.flags & MUP_FLAG_RETURN_POOL) {
-		pool_addr = pick_reflector(reverse->route_value.return_ip,
-					   reverse->route_value.transport,
-					   reverse->route_value.flags,
-					   reverse->route_key.peer_token);
+		pool_addr = pick_reflector(
+			reverse->route_value.return_ip,
+			reverse->route_value.transport |
+				((__u32)reverse->route_value.flags << 8),
+			reverse->route_key.peer_token,
+			reverse->route_key.client.advertised_ip,
+			reverse->route_key.client.instance_nonce);
 		if (!pool_addr)
 			return count_and_drop(skb, MUP_DROP_NO_PATH);
 	}

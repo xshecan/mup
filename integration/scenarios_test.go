@@ -417,8 +417,8 @@ func TestPrivilegedReturnPool(t *testing.T) {
 			// for the probe round trip to mark a member healthy.
 			waitForHealthyReflector(t, serverAPI, logs)
 
-			// Per-packet rotates the pool source each packet, so several
-			// exchanges cover more than one pool member.
+			// Several exchanges go through the pool. Per-packet keeps a
+			// peer on one member until it pauses for more than 10 ms.
 			exchange(t, peerNS, "10.210.3.1:51820", 4, logs)
 
 			clientAPI := api.NewDaemonClient(clientSocket)

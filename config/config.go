@@ -216,7 +216,12 @@ type Balance uint8
 const (
 	// BalancePerPeer sends all replies of one peer through one reflector.
 	BalancePerPeer Balance = iota
-	// BalancePerPacket sends each reply through the next reflector in turn.
+	// BalancePerPacket keeps the packets of one peer on one reflector while
+	// they come less than 10 ms apart, so the reflectors, whose delays
+	// differ, do not reorder them. After a longer pause the peer moves on to
+	// the next healthy reflector, so the peers and their bursts spread over
+	// the pool. The first packets of a peer take the reflector of
+	// BalancePerPeer.
 	BalancePerPacket
 )
 

@@ -31,6 +31,9 @@ func TestGeneratedABISizes(t *testing.T) {
 		{name: "path config", got: unsafe.Sizeof(mupPathConfigV1{}), want: 24},
 		{name: "rate bucket", got: unsafe.Sizeof(mupRateBucketV1{}), want: 24},
 		{name: "rate bucket key", got: unsafe.Sizeof(mupRateBucketKeyV1{}), want: 24},
+		{name: "flowlet", got: unsafe.Sizeof(mupFlowletV1{}), want: 16},
+		{name: "ingress reflect flowlet key", got: unsafe.Sizeof(mupUpFlowletKeyV1{}), want: 8},
+		{name: "reflector flowlet key", got: unsafe.Sizeof(mupReflectorFlowletKeyV1{}), want: 24},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
