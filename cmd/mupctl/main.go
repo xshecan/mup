@@ -1,5 +1,5 @@
 // Command mupctl inspects and changes a running mup daemon through its
-// control socket.
+// control socket, or through the encrypted UDP control port of a context.
 package main
 
 import (
@@ -21,6 +21,7 @@ import (
 
 	"github.com/xshecan/mup/api"
 	"github.com/xshecan/mup/config"
+	"github.com/xshecan/mup/ctlport"
 	"github.com/xshecan/mup/router"
 )
 
@@ -43,6 +44,12 @@ Commands:
                                          Add a path to a group
   delete path ID                         Remove a path from a client
   set mode failover|balancer|repeater    Change the path mode of a group
+  logs [--tail N] [-f]                   Print the log lines that the daemon keeps
+  context list|show                      List the contexts, or show the current one
+  context use NAME                       Make NAME the current context
+  context add NAME --address HOST:PORT --public-key BASE64
+                                         Add a daemon with a control port
+  context remove NAME                    Remove a context
   hash-key PUBLIC_KEY                    Print the h1: router key of a WireGuard server
                                          public key. It needs no daemon.
   version                                Print the version of mupctl
@@ -56,28 +63,42 @@ Commands:
   via, and sends them from its own address. An egress route with
   "via X bridge B" makes bridge B send the replies from X.
 
+  A context is a daemon with a control port. The contexts are in
+  $MUPCTL_CONFIG, $XDG_CONFIG_HOME/mup/config.yaml, or
+  ~/.config/mup/config.yaml. With a current context, mupctl sends each
+  command to it. Without the file, mupctl uses the Unix socket.
+
 Flags:
   --socket PATH       Control socket of the daemon. The default is $MUP_SOCKET,
                       /run/mup/client.sock, /run/mup/server.sock, or
                       /run/mup/bridge.sock.
+  --context NAME      Send the command to the control port of the context NAME.
   -o, --output FORMAT table, wide, or json. The default is table.
   -w, --watch         Show the output again every second (status and get only).
   --server NAME       The server entry of the group for add and set. A client
                       with one server entry does not need it.
   --egress            Add, delete, or set an egress path or the egress mode.
   --bridge            Add a path through a MUP bridge.
+  --tail N            Print only the last N log lines (logs only).
+  -f, --follow        Ask for new log lines every second (logs only).
 `
 
 const watchInterval = time.Second
 
 type options struct {
-	socket string
-	output string
-	server string
-	watch  bool
-	egress bool
-	bridge bool
-	args   []string
+	socket    string
+	context   string
+	address   string
+	publicKey string
+	output    string
+	server    string
+	tail      int
+	hasTail   bool
+	watch     bool
+	follow    bool
+	egress    bool
+	bridge    bool
+	args      []string
 }
 
 type environment struct {
@@ -94,7 +115,8 @@ func main() {
 }
 
 // run executes one mupctl command. A nil daemon makes run connect to the
-// socket that the flags and the environment select.
+// socket or to the context that the flags, the environment, and the
+// configuration file select.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, env environment, daemon *api.DaemonClient) int {
 	opts, err := parseOptions(args)
 	if err != nil {
@@ -115,6 +137,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 	if opts.args[0] == "hash-key" {
 		return hashKeyCommand(opts.args, stdout, stderr)
 	}
+	if opts.args[0] == "context" {
+		if opts.context != "" || opts.socket != "" {
+			_, _ = fmt.Fprintf(stderr, "mupctl: --context and --socket do not work with the context commands\n")
+			return 2
+		}
+		if err := contextCommand(opts, stdout, env); err != nil {
+			_, _ = fmt.Fprintf(stderr, "mupctl: %v\n", err)
+			return 1
+		}
+		return 0
+	}
 	command, err := parseCommand(opts)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "mupctl: %v\n\n%s", err, usage)
@@ -122,12 +155,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 	}
 	socket := ""
 	if daemon == nil {
-		socket, err = resolveSocket(opts.socket, env)
+		daemon, socket, err = selectDaemon(opts, env)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "mupctl: %v\n", err)
 			return 1
 		}
-		daemon = api.NewDaemonClient(socket)
 	}
 	call := invocation{daemon: daemon, output: opts.output, now: env.now}
 	if opts.watch {
@@ -156,7 +188,10 @@ func parseOptions(args []string) (options, error) {
 			opts.egress = true
 		case arg == "--bridge":
 			opts.bridge = true
-		case name == "--socket" || name == "-o" || name == "--output" || name == "--server":
+		case arg == "-f" || arg == "--follow":
+			opts.follow = true
+		case name == "--socket" || name == "-o" || name == "--output" || name == "--server" ||
+			name == "--context" || name == "--address" || name == "--public-key" || name == "--tail":
 			if !hasValue {
 				if index+1 >= len(args) {
 					return options{}, fmt.Errorf("flag %s needs a value", name)
@@ -167,6 +202,21 @@ func parseOptions(args []string) (options, error) {
 			switch name {
 			case "--socket":
 				opts.socket = value
+			case "--context":
+				if value == "" {
+					return options{}, errors.New("--context needs a name")
+				}
+				opts.context = value
+			case "--address":
+				opts.address = value
+			case "--public-key":
+				opts.publicKey = value
+			case "--tail":
+				tail, err := strconv.Atoi(value)
+				if err != nil || tail < 0 {
+					return options{}, fmt.Errorf("--tail %q is not a count", value)
+				}
+				opts.tail, opts.hasTail = tail, true
 			case "--server":
 				if isRouterBridgeName(value) {
 					return options{}, fmt.Errorf("--server: %s is a router bridge, which has no paths or modes: name a server", value)
@@ -229,7 +279,24 @@ func parseCommand(opts options) (command, error) {
 	if opts.bridge && verb != "add" {
 		return nil, fmt.Errorf("--bridge works only with add")
 	}
+	if (opts.hasTail || opts.follow) && verb != "logs" && verb != "log" {
+		return nil, fmt.Errorf("--tail and --follow work only with logs")
+	}
+	if opts.address != "" || opts.publicKey != "" {
+		return nil, fmt.Errorf("--address and --public-key work only with context add")
+	}
 	switch verb {
+	case "logs", "log":
+		if err := expectArgs(args, 1); err != nil {
+			return nil, err
+		}
+		tail, follow := -1, opts.follow
+		if opts.hasTail {
+			tail = opts.tail
+		}
+		return func(ctx context.Context, s invocation, w io.Writer) error {
+			return showLogs(ctx, s, w, tail, follow)
+		}, nil
 	case "status":
 		if err := expectArgs(args, 1); err != nil {
 			return nil, err
@@ -596,8 +663,13 @@ func socketExists(path string) bool {
 	return err == nil && info.Mode()&os.ModeSocket != 0
 }
 
-// explain turns socket errors into advice.
+// explain turns socket errors into advice. A command on the control port
+// that gets no answer says only that, because the daemon gives no reason.
 func explain(err error, socket string) error {
+	var noAnswer *ctlport.NoAnswerError
+	if errors.As(err, &noAnswer) {
+		return noAnswer
+	}
 	var response *api.ResponseError
 	if errors.As(err, &response) || socket == "" {
 		return err

@@ -60,10 +60,16 @@ MUP does not attach XDP programs, and it has no fallback to legacy TC.
 
 ## Install
 
-The release images are at `ghcr.io/xshecan/mup`. Each image has `mup` and `mupctl`, and its entry point is `mup`.
+The release images are at `ghcr.io/xshecan/mup`. Each image has only `mup`, and its entry point is `mup`. The image has no `mupctl`.
 
 ```sh
 docker pull ghcr.io/xshecan/mup:latest
+```
+
+Install `mupctl` on the host that runs the commands. Replace VERSION with a release tag, for example `v0.6.1`:
+
+```sh
+go install github.com/xshecan/mup/cmd/mupctl@VERSION
 ```
 
 To use the Go packages in another module, add this module:
@@ -165,6 +171,9 @@ server:
 | `bridge.port` | `-p` | The UDP ports and the ICMP Echo identifiers that the bridge takes, as `PORT` or `FIRST-LAST`. |
 | `bridge.allow` | `-a` | Optional. More senders of wrapped replies, as IPv4 CIDRs. Use it for a server behind NAT, for more servers, and for the return IPs of an egress bridge with `via`. |
 | `bridge.control_socket` | `--control-socket` | Optional. The socket for `mupctl`. The default is `/run/mup/bridge.sock`. An empty value turns the socket off. |
+| `control.listen` | None | Optional. The UDP address of the [control port](#control-port), as `PORT` or `IPV4:PORT`. The section works with every role. |
+| `control.private_key` | None | The private key of the daemon, from `wg genkey`. |
+| `control.public_key` | None | The public key of `mupctl`, from `wg pubkey`. |
 | `bridges` | None | Optional. A list of up to 8 entries with the same keys as `bridge`, in place of `bridge`. A list needs a configuration file. See [More than one server](#more-than-one-server). |
 
 The daemon does not start with an unknown key in the file. A value can use `${VARIABLE}`, or `${VARIABLE:default}` with a default value.
@@ -609,7 +618,7 @@ mupctl and the API call a router bridge `bridge IP:PORT`, for example `bridge 12
 
 ## Docker Compose
 
-The file `compose.yaml` runs one role on each host, and a profile selects the role. Each role reads its [configuration file](#configuration-file) from the directory `configs`. The container uses the host network, because TCX attaches to the interfaces of the host. It runs in privileged mode, because the daemon loads BPF programs and writes pins under `/sys/fs/bpf`. The image has both `mup` and `mupctl`.
+The file `compose.yaml` runs one role on each host, and a profile selects the role. Each role reads its [configuration file](#configuration-file) from the directory `configs`. The container uses the host network, because TCX attaches to the interfaces of the host. It runs in privileged mode, because the daemon loads BPF programs and writes pins under `/sys/fs/bpf`. The image has only `mup`. Install `mupctl` as in [Install](#install).
 
 1. In `configs/server.yaml` and `configs/client.yaml`, replace the example addresses with your addresses.
 
@@ -625,11 +634,13 @@ The file `compose.yaml` runs one role on each host, and a profile selects the ro
    docker compose --profile client up -d --build
    ```
 
-4. On the client host, make sure that the paths are healthy:
+4. On the client host, make sure that the paths are healthy. The command needs `mupctl` on the host. The socket `/run/mup/client.sock` is shared with the container through a volume.
 
    ```sh
-   docker compose exec client mupctl status
+   sudo mupctl status
    ```
+
+   A daemon with a [control port](#control-port) has no socket. Use a context with `mupctl` instead.
 
 To run a bridge, put its configuration in `configs/bridge.yaml`, and start it on the bridge host with `docker compose --profile bridge up -d --build`.
 
@@ -700,7 +711,7 @@ mup bridge -s SERVER_IP -p PORT[-LAST] [-a CIDR] [-a ...] [--control-socket PATH
 
 ## mupctl
 
-`mupctl` talks to a running daemon over its control socket. It works in the style of kubectl. It shows the health of the paths, the connected peers, and the drop counters. On a client, it also adds and removes paths and changes the path mode of a group. The command `mupctl hash-key` needs no daemon.
+`mupctl` talks to a running daemon over its control socket, or over its [control port](#control-port). It works in the style of kubectl. It shows the health of the paths, the connected peers, and the drop counters. On a client, it also adds and removes paths and changes the path mode of a group. The command `mupctl hash-key` needs no daemon.
 
 | Command | Role | What it does |
 | --- | --- | --- |
@@ -762,7 +773,8 @@ These flags work with every command:
 - `-w` shows the output again every second. It works with `status` and the list commands.
 
 Each list command also works after `get`, for example `mupctl get paths`, as in earlier versions.
-- `--socket PATH` selects the daemon. Without it, `mupctl` uses `$MUP_SOCKET`, then the one default socket that exists.
+- `--socket PATH` selects the daemon on a Unix socket. Without it, `mupctl` uses a [context](#control-port), or else `$MUP_SOCKET`, then the one default socket that exists.
+- `--context NAME` selects the daemon of a context. Do not use it together with `--socket`.
 - `--server NAME` selects the group for `add path` and `set mode`. A client with one group does not need it.
 
 These rules apply to path changes:
@@ -773,7 +785,123 @@ These rules apply to path changes:
 - `mupctl` does not add or remove groups. To change the groups, edit the configuration file and restart the daemon.
 - The changes last until the daemon restarts. The daemon then uses its flags or its configuration file again.
 
-Run `mupctl` as root. The daemon creates the socket at each start, with mode 0660 and root as the owner.
+Run `mupctl` as root when it uses the socket. The daemon creates the socket at each start, with mode 0660 and root as the owner. A command over the control port needs no root, because the keys give the access.
+
+## Control port
+
+The control port is one UDP port that gives `mupctl` the control API of a daemon. It works on a client, a server, and a bridge. `mupctl` sends each command as one encrypted UDP packet. There is no handshake and no session. The [protocol](PROTOCOL.md#control-port) has the packet formats.
+
+The daemon answers only the one public key of its configuration. A packet that does not authenticate gets no reply, so the port gives no sign of a service. Authentication uses keys, not source addresses.
+
+### Daemon configuration
+
+Add a `control` section to the YAML file of the daemon:
+
+```yaml
+control:
+  listen: 9500
+  private_key: wMLcfGq1DuQXjJ8C0y9SfsmeOQy3Cz9Xm0q5q6u2Q2g=
+  public_key: Gk3rQ1f2m8k0o3sJ8lV1n5b7c9d1e3f5h7j9l1n3p5s=
+```
+
+| Key | Meaning |
+| --- | --- |
+| `listen` | The UDP address, as `PORT` or `IPV4:PORT`. A `PORT` alone means every local address. |
+| `private_key` | The private key of this daemon. |
+| `public_key` | The public key of `mupctl`. |
+
+The three keys are all required. The port must not overlap a UDP port that the same configuration uses: a client `listen`, the router `listen`, the server ports, or the bridge ports. The values above are examples only. Make your own keys.
+
+With a control port, the daemon behaves in two new ways:
+
+- The daemon creates no Unix socket, and it ignores `--control-socket`.
+- The daemon writes its logs only to memory. It keeps the last 10000 lines. See [Logs over the control port](#logs-over-the-control-port).
+
+A daemon without a `control` section keeps the Unix socket and its normal log output.
+
+### Keys
+
+The keys are Curve25519 keys in the WireGuard format. Make them with `wg genkey` and `wg pubkey`. You need one key pair for `mupctl` and one key pair for each daemon.
+
+```sh
+# The key pair of mupctl, once
+wg genkey | tee mupctl.key | wg pubkey > mupctl.pub
+
+# The key pair of each daemon, on that daemon host
+wg genkey | tee daemon.key | wg pubkey > daemon.pub
+```
+
+Use the content of `daemon.key` as `control.private_key`, and the content of `mupctl.pub` as `control.public_key` on every daemon. Give the content of `daemon.pub` to `mupctl` as the public key of the context. One private key of `mupctl` works for every context. `mupctl` never makes keys.
+
+### Contexts
+
+A context names one daemon. `mupctl` reads its contexts from a file. It looks for the file in this order:
+
+1. `$MUPCTL_CONFIG`
+2. `$XDG_CONFIG_HOME/mup/config.yaml`
+3. `~/.config/mup/config.yaml`
+
+The file holds the private key of `mupctl`, so its mode must be 0600. `mupctl` refuses a file that other users can open. Write the file with the `private_key` from `wg genkey`:
+
+```yaml
+current: alpha
+private_key: 0Fk1o2p3q4r5s6t7u8v9w0x1y2z3A4B5C6D7E8F9G0H=
+contexts:
+  - name: alpha
+    address: 192.0.2.10:9500
+    public_key: Gk3rQ1f2m8k0o3sJ8lV1n5b7c9d1e3f5h7j9l1n3p5s=
+  - name: beta
+    address: 198.51.100.20:9500
+    public_key: Hq4sR2g3n9l1p4tK9mW2o6c8d0e2f4g6i8k0m2o4q6t=
+```
+
+The `address` is `HOST:PORT`. The host is an IPv4 address or a DNS name. The `public_key` is the public key of that daemon. Use these commands to manage the contexts. They need no daemon.
+
+| Command | What it does |
+| --- | --- |
+| `mupctl context list` | Lists the contexts. A `*` marks the current one. |
+| `mupctl context use NAME` | Makes NAME the current context. |
+| `mupctl context add NAME --address HOST:PORT --public-key BASE64` | Adds a context. The first context becomes the current one. |
+| `mupctl context remove NAME` | Removes a context. |
+| `mupctl context show` | Shows the current context, with its address and both public keys. |
+
+The command `context add` needs a `private_key` in the file. Put the key there first. `mupctl` never makes a key.
+
+### Choosing the daemon
+
+For each command, `mupctl` picks the daemon in this order:
+
+1. `--socket PATH` selects the Unix socket.
+2. `--context NAME` selects the control port of that context.
+3. The `current` context of the file selects its control port.
+4. Without a file, or without a current context, `mupctl` uses the Unix socket, as before.
+
+Do not use `--socket` and `--context` together. A command with a context fails if the file has no `private_key`, or if the context does not exist.
+
+```sh
+mupctl status
+mupctl --context beta status
+mupctl --socket /run/mup/client.sock status
+```
+
+### Logs over the control port
+
+With the control port on, the daemon keeps its log lines in a ring in memory. The ring holds the newest 10000 lines, and a restart of the daemon clears it. The request `GET /v1/logs` reads the ring. The command `mupctl logs` calls it:
+
+```sh
+mupctl logs                # every line that the daemon keeps
+mupctl logs --tail 100     # the last 100 lines
+mupctl logs --tail 100 -f  # the last 100 lines, then new lines every second
+```
+
+The flag `-f` asks for new lines once each second until you stop it. `-o json` prints each line as a JSON object with its sequence number. A daemon without a control port also keeps the ring, and it still writes to its normal log output.
+
+### Limits and failures
+
+- The daemon takes at most 50 packets each second from one source address and 500 each second from all addresses. It drops the rest without a reply.
+- A command and its reply have fixed sizes. See [Limits of the control port](PROTOCOL.md#limits-of-the-control-port).
+- `mupctl` sends a command up to three times and waits 2 seconds for each reply. If no complete reply comes, it prints `no answer from ADDRESS`.
+- The daemon gives no reason for a drop. A wrong key, a wrong address, a clock more than 30 seconds off, and a blocked port all give `no answer`. Check the keys and the clocks first.
 
 ## Path measurement
 
@@ -896,7 +1024,7 @@ Both keys need a client of v0.5.4. The loss tolerance of the ingress paths also 
 
 ## Logs
 
-The daemon does not log counters. Use `mupctl status` or `mupctl drops` to read them, and `mupctl reset drops` to set them to zero. The daemon logs an event for an empty pool of tokens or ports. It also logs an event for a forward route entry that disagrees with its reverse entry. Each of these reasons logs at most 10 events per minute. The logs never contain payloads or peer addresses.
+The daemon does not log counters. With a [control port](#control-port), the daemon keeps its log lines in memory, and `mupctl logs` prints them. Use `mupctl status` or `mupctl drops` to read them, and `mupctl reset drops` to set them to zero. The daemon logs an event for an empty pool of tokens or ports. It also logs an event for a forward route entry that disagrees with its reverse entry. Each of these reasons logs at most 10 events per minute. The logs never contain payloads or peer addresses.
 
 The [drop reason table](PROTOCOL.md#drop-reasons) explains each counter.
 
@@ -963,6 +1091,8 @@ macOS can compile the Linux code, but it cannot load the programs or run the pri
 ## Security
 
 MUP has no authentication of its own. A host can spoof the source address of a registered client. That host can then register paths for the client, change its return mode, and drop or misroute its traffic. That host cannot read or forge WireGuard payloads, because WireGuard authenticates them end to end. Use MUP only on networks where you control the hosts and the routing.
+
+The [control port](#control-port) is the exception. It authenticates and encrypts each command with keys, and it replies only to the one public key of the daemon.
 
 ## Limits
 

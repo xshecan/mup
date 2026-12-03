@@ -251,13 +251,16 @@ func ParseBalance(raw string) (Balance, error) {
 // App is the configuration of one daemon. Exactly one of Client, Server, and
 // a bridge is set. A bridge is either the one entry of Bridge or the list of
 // Bridges. Router is the shared listener of the client, where the mac1 key of
-// a server picks the server of a WireGuard peer. It needs a client.
+// a server picks the server of a WireGuard peer. It needs a client. Control
+// is the encrypted UDP control port, with any role. Without it, the daemon
+// serves mupctl on its Unix socket.
 type App struct {
 	Router  *Router  `yaml:"router"`
 	Client  *Client  `yaml:"client"`
 	Server  *Server  `yaml:"server"`
 	Bridge  *Bridge  `yaml:"bridge"`
 	Bridges []Bridge `yaml:"bridges"`
+	Control *Control `yaml:"control"`
 }
 
 // BridgeEntries returns the entries of the bridge: the one entry of Bridge,
@@ -300,16 +303,21 @@ func (a App) Validate() error {
 	if a.Router != nil && a.Client == nil {
 		return errors.New("router needs a client")
 	}
+	var err error
 	switch {
 	case a.Client != nil:
-		return a.Client.ValidateWithRouter(a.Router)
+		err = a.Client.ValidateWithRouter(a.Router)
 	case a.Server != nil:
-		return a.Server.Validate()
+		err = a.Server.Validate()
 	case a.Bridge != nil:
-		return a.Bridge.Validate()
+		err = a.Bridge.Validate()
 	default:
-		return validateBridges(a.Bridges)
+		err = validateBridges(a.Bridges)
 	}
+	if err != nil {
+		return err
+	}
+	return a.validateControl()
 }
 
 // validateBridges checks the entries of a bridge list. Each entry must be

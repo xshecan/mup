@@ -13,6 +13,7 @@ import (
 
 	"github.com/xshecan/mup/api"
 	"github.com/xshecan/mup/config"
+	"github.com/xshecan/mup/ctlport"
 	"github.com/xshecan/mup/protocol"
 )
 
@@ -528,5 +529,38 @@ func TestParseArgsClientReadsTheBandwidthOfARoute(t *testing.T) {
 	}
 	if _, err := parseArgs([]string{"client", "-p", "51820", "-s", "192.0.2.10", "-u", "203.0.113.5:9000/udp bw 10mbit per-member"}); err == nil || !strings.Contains(err.Error(), "per-member needs a via") {
 		t.Fatalf("parseArgs error = %v, want the per-member error", err)
+	}
+}
+
+func TestConfigurationFileWithAControlPort(t *testing.T) {
+	t.Parallel()
+
+	private, err := ctlport.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := ctlport.PublicKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "mup.yaml")
+	content := "server:\n  port: 5000\n  target: 198.18.14.185:51820\ncontrol:\n  listen: 9500\n  private_key: " + private.String() + "\n  public_key: " + public.String() + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	app, err := parseArgs([]string{"--config", path})
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if app.Control == nil || app.Control.Listen.Port != 9500 {
+		t.Fatalf("control = %#v", app.Control)
+	}
+	// A bind failure or a bad configuration still goes to stderr.
+	var stderr strings.Builder
+	code := run(context.Background(), []string{"--config", path}, &stderr, func(context.Context, config.App) error {
+		return errors.New("open control port 9500: address already in use")
+	})
+	if code != 1 || !strings.Contains(stderr.String(), "mup: open control port 9500") {
+		t.Fatalf("run = %d, stderr %q", code, stderr.String())
 	}
 }

@@ -2,6 +2,18 @@
 #   docker compose --profile server up -d --build
 #   docker compose --profile client up -d --build
 #   docker compose --profile bridge up -d --build
+#
+# The image holds only mup. Install mupctl with
+#   go install github.com/xshecan/mup/cmd/mupctl@VERSION
+#
+# A configuration file can open the encrypted UDP control port in place of
+# the Unix socket. The daemon then keeps its logs in memory, and
+# mupctl logs reads them:
+#
+#   control:
+#     listen: 9500              # PORT or IPv4:PORT, UDP
+#     private_key: BASE64       # wg genkey on this host
+#     public_key: BASE64        # wg pubkey of the private key of mupctl
 
 x-mup: &mup
   build: .
@@ -15,7 +27,8 @@ x-mup: &mup
   volumes:
     # The pins outlive the container, so a restart does not stop forwarding.
     - /sys/fs/bpf:/sys/fs/bpf
-    # The control socket for mupctl.
+    # The control socket for mupctl on the host. A daemon with a control
+    # port does not create it.
     - /run/mup:/run/mup
     - ./configs:/etc/mup:ro
 

@@ -24,8 +24,9 @@ This document describes version 1 of the MUP protocol as the code implements it.
 18. [Attachment and restarts](#attachment-and-restarts)
 19. [Observability](#observability)
 20. [Control socket](#control-socket)
-21. [Trust model](#trust-model)
-22. [Limits](#limits)
+21. [Control port](#control-port)
+22. [Trust model](#trust-model)
+23. [Limits](#limits)
 
 ## Terms
 
@@ -931,9 +932,123 @@ A group with egress paths also takes runtime changes of its egress paths. A new 
 
 Path changes are not saved. At the next start, the daemon uses its flags or its configuration file again.
 
+## Control port
+
+A daemon with a `control` section serves the control API on one UDP port, in place of the Unix socket. The API and its JSON types are the same as in [Control socket](#control-socket). Each request is one encrypted datagram, and each reply is one or more encrypted datagrams. There is no handshake and no session. This format is not the WireGuard handshake. It has version 1.
+
+The daemon has one static key pair, `D` for the private key and `D.public` for the public key. It accepts one `mupctl` public key, `C.public`, from its configuration. `mupctl` holds the key pair `C`.
+
+### Keys
+
+All keys are Curve25519 keys of 32 bytes. For each attempt, `mupctl` makes a new one-time key pair `E`. Both sides then compute two shared values with X25519:
+
+```text
+a = X25519(E.private, D.public) = X25519(D, E.public)
+b = X25519(C.private, D.public) = X25519(D, C.public)
+```
+
+A value `a` or `b` of 32 zero bytes makes the packet invalid.
+
+HKDF-SHA256 derives two keys of 32 bytes from the same input, with different info strings:
+
+| Item | Value |
+| --- | --- |
+| Input key material | `a` followed by `b`, 64 bytes |
+| Salt | `E.public`, `C.public`, `D.public`, 96 bytes in this order |
+| Info of the request key | the ASCII text `mup control v1 request` |
+| Info of the reply key | the ASCII text `mup control v1 reply` |
+
+Each datagram is sealed with XChaCha20-Poly1305. The nonce has 24 bytes and is random for each datagram. The tag has 16 bytes. The key of one attempt works for its request and for the reply parts. The key of another attempt does not work.
+
+### Request
+
+A request is one UDP datagram of at most 1400 bytes. All numbers are big endian.
+
+| Bytes | Field | Meaning |
+| --- | --- | --- |
+| 0 | type | 1 |
+| 1-32 | `E.public` | The one-time public key of this attempt. |
+| 33-56 | nonce | 24 random bytes. |
+| 57- | ciphertext | The plaintext sealed with the request key, then the 16-byte tag. Bytes 0-56 are the associated data. |
+
+The plaintext of a request has these fields:
+
+| Bytes | Field | Meaning |
+| --- | --- | --- |
+| 0-7 | send time | Unix time in nanoseconds, from the clock of `mupctl`. It is new for each attempt. |
+| 8-23 | request ID | 16 random bytes. It is the same in every attempt of one command. |
+| 24- | HTTP request | An HTTP/1.1 request in the wire format. |
+
+The HTTP request has at most 1303 bytes, so the request fits in 1400 bytes. A larger request fails in `mupctl`, and it never leaves the host.
+
+### Reply
+
+A reply has one or more UDP datagrams, called parts. Each part is sent to the source address and port of the request. All numbers are big endian.
+
+| Bytes | Field | Meaning |
+| --- | --- | --- |
+| 0 | type | 2 |
+| 1-16 | request ID | The ID of the request. |
+| 17-18 | part number | The number of this part, from 0. |
+| 19-20 | part count | The number of parts. |
+| 21-44 | nonce | 24 random bytes. |
+| 45- | ciphertext | At most 1200 bytes of plaintext sealed with the reply key, then the 16-byte tag. Bytes 0-44 are the associated data. |
+
+The plaintexts of the parts, in the order of their numbers, form one HTTP/1.1 response. The response has at most 4 MiB, so a reply has at most 3496 parts. A part is at most 1261 bytes. The daemon sends the parts one after the other with no pacing and no retransmission.
+
+### Daemon steps
+
+The daemon reads one datagram at a time and runs these steps in order. A step that fails drops the datagram. The daemon sends nothing back in that case.
+
+1. Rate limit. The daemon takes one token from the bucket of the source IP address and one from the total bucket.
+2. Decrypt. The datagram must have the type 1 and a length between the smallest request and 1400 bytes. The daemon derives the request key from `E.public` and its own keys. It opens the ciphertext. A bad tag, a zero shared value, or a short plaintext drops the datagram.
+3. Clock window. The send time must be within 30 seconds of the clock of the daemon, in both directions.
+4. One-time key cache. The daemon looks up `E.public`. If it is there, the daemon drops the datagram. If not, it stores the key.
+5. Kept replies. The daemon looks up the request ID. If it holds a reply for the ID, it sends that reply again, sealed with the reply key of this attempt. It does not run the request again.
+6. Handle. Otherwise the daemon runs the HTTP request through the control API, with a timeout of 10 seconds. It keeps the response under the request ID and sends it, sealed with the reply key of this attempt.
+
+A request that is not valid HTTP gets a 400 response. A handler that fails gets a 500 response. Both use the `error` field of the control API. A response over 4 MiB becomes a 500 response.
+
+The daemon handles one request at a time. A repeat of a request that still runs waits, and then it gets the kept reply.
+
+### The mupctl repeats
+
+A UDP datagram can be lost, so `mupctl` repeats a command. The rules are these:
+
+- `mupctl` sends up to 3 attempts. Each attempt has a new `E`, a new nonce, and a new send time. The request ID stays the same.
+- After each send, `mupctl` waits 2 seconds for a part. Each new part restarts the wait.
+- A part that decrypts with the reply key of any earlier attempt counts. A part must have the request ID, the same part count as the first part, and a number that `mupctl` does not have yet.
+- The command ends when `mupctl` has all parts. If no complete reply comes after the last attempt, the command fails with `no answer from ADDRESS`.
+- The whole command stops after 1 minute, even if parts keep coming.
+
+The kept reply makes a repeat safe. A command that changes state, such as adding a path, runs once, even if the first reply was lost.
+
+### Limits of the control port
+
+| Limit | Value |
+| --- | --- |
+| Request datagram | 1400 bytes |
+| HTTP request | 1303 bytes |
+| Plaintext of one reply part | 1200 bytes |
+| HTTP response | 4 MiB |
+| Rate from one source IP address | 50 packets per second |
+| Rate from all addresses | 500 packets per second |
+| Source addresses with a rate limit | 4096. A packet from a new address over this number is dropped. |
+| Clock window | 30 seconds |
+| Time to keep a one-time key and a reply | 60 seconds |
+| Memory for kept replies | 32 MiB. The oldest reply goes first. |
+| Time of one request in the daemon | 10 seconds |
+| Attempts of mupctl | 3, with 2 seconds of wait |
+
+A control port has one `mupctl` public key. A bad packet gets no reply, so the port gives no sign of a service. The log ring is in the next section.
+
+### Logs of a daemon with a control port
+
+With a control port, the daemon writes its log lines only to an in-memory ring of 10000 lines. It writes nothing to its normal log output. Each line has a sequence number that starts at 1 and grows by one. `GET /v1/logs` returns the lines after a number. The query `after` is the last number that the reader has. The query `limit` is the line count, with a default and a maximum of 500. A page also stops at about 256 KiB of text. The response has the `entries`, each with `seq` and `line`, and `last`, the newest sequence number. A reader that sees `last` below its `after` knows the daemon restarted, and it starts again from 0. The daemon without a control port also has this request.
+
 ## Trust model
 
-MUP has no keys and no authentication of its own. It relies on these facts:
+MUP has no keys and no authentication of its own, except on the [control port](#control-port). The control port authenticates every request. The rest of MUP relies on these facts:
 
 - WireGuard authenticates its handshake and its encrypted payload end to end.
 - The server accepts data only on a live registered path, and the path gives the client key.

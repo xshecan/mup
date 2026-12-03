@@ -34,7 +34,12 @@ type registrationSink interface {
 // daemonOptions builds the application of the configured role. Fx starts the
 // hooks in the order that they are added, and stops them in reverse order. The
 // role module runs first, so the program is attached before the loops start.
+//
+// The daemon keeps its log lines in a ring for the logs request. With the
+// control port on, the lines go only to the ring.
 func daemonOptions(appConfig config.App, logger *log.Logger) fx.Option {
+	logs := newLogRing(logRingSize)
+	logger = daemonLogger(logger, logs, appConfig.Control != nil)
 	var role fx.Option
 	switch {
 	case appConfig.Client != nil:
@@ -45,7 +50,7 @@ func daemonOptions(appConfig config.App, logger *log.Logger) fx.Option {
 		role = bridgeModule(appConfig.BridgeEntries(), appConfig.BridgeControlSocket())
 	}
 	return fx.Options(
-		fx.Supply(appConfig, time.Now(), logger),
+		fx.Supply(appConfig, time.Now(), logger, logs),
 		fx.Provide(
 			func() routeResolver { return systemResolver{} },
 			newRuntimePlan,
@@ -218,9 +223,21 @@ func newServerControlLoop(server config.Server, registry *control.Registry, runt
 	}
 }
 
-func newAPILoop(socket controlSocket, handler http.Handler, runtime *dataplane.Runtime) loop {
+// newAPILoop serves the API on the control port when the configuration has
+// one, and on the Unix socket when it does not.
+func newAPILoop(appConfig config.App, socket controlSocket, handler http.Handler, runtime *dataplane.Runtime, logs *logRing, logger *log.Logger) loop {
+	return apiLoop(appConfig.Control, string(socket), withLogs(withDropReset(handler, runtime), logs), logger)
+}
+
+func apiLoop(controlPort *config.Control, socket string, handler http.Handler, logger *log.Logger) loop {
+	if controlPort != nil {
+		settings := *controlPort
+		return func(ctx context.Context) error {
+			return serveControlPort(ctx, settings, handler, logger)
+		}
+	}
 	return func(ctx context.Context) error {
-		return serveAPI(ctx, string(socket), withDropReset(handler, runtime))
+		return serveAPI(ctx, socket, handler)
 	}
 }
 

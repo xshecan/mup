@@ -126,6 +126,16 @@ func (c *DaemonClient) Members(ctx context.Context) (MemberList, error) {
 	return members, err
 }
 
+// Logs returns at most limit log entries after the sequence number after. A
+// limit of zero returns no entries, only the sequence number of the newest
+// entry.
+func (c *DaemonClient) Logs(ctx context.Context, after uint64, limit int) (LogList, error) {
+	var logs LogList
+	path := "/v1/logs?after=" + strconv.FormatUint(after, 10) + "&limit=" + strconv.Itoa(limit)
+	err := c.do(ctx, http.MethodGet, path, nil, &logs)
+	return logs, err
+}
+
 func (c *DaemonClient) do(ctx context.Context, method, path string, request, response any) error {
 	var body io.Reader
 	if request != nil {

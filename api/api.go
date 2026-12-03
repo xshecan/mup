@@ -1,5 +1,6 @@
 // Package api defines the control API that the mup daemon serves on a Unix
-// socket and that mupctl uses. The API is JSON over HTTP/1.1.
+// socket or on its encrypted UDP control port, and that mupctl uses. The API
+// is JSON over HTTP/1.1.
 package api
 
 import "time"
@@ -8,6 +9,11 @@ const (
 	DefaultClientSocket = "/run/mup/client.sock"
 	DefaultServerSocket = "/run/mup/server.sock"
 	DefaultBridgeSocket = "/run/mup/bridge.sock"
+
+	// DefaultLogLimit and MaxLogLimit are the default and the largest
+	// number of entries in one answer of the logs request.
+	DefaultLogLimit = 500
+	MaxLogLimit     = 500
 
 	RoleClient = "client"
 	RoleServer = "server"
@@ -369,4 +375,18 @@ type ModeRequest struct {
 
 type Error struct {
 	Error string `json:"error"`
+}
+
+// LogEntry is one log line of the daemon. Seq counts the lines from 1.
+type LogEntry struct {
+	Seq  uint64 `json:"seq"`
+	Line string `json:"line"`
+}
+
+// LogList is the answer to a logs request: the entries after the requested
+// sequence number, oldest first. Last is the sequence number of the newest
+// entry in the buffer, or zero when the buffer is empty.
+type LogList struct {
+	Entries []LogEntry `json:"entries"`
+	Last    uint64     `json:"last"`
 }
