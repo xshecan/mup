@@ -248,16 +248,23 @@ struct client_listener_v1 {
 };
 
 /*
- * router_key_v1 is the router key of one node: the BLAKE2s chaining value
- * after the key block of the keyed BLAKE2s-128 with the mac1 key of the
- * WireGuard server of the node. Go compresses the key block, so the program
- * runs only the two message blocks of an initiation. A key with valid == 0 is
- * unset.
+ * MUP_MAX_ROUTER_KEYS is the number of router key slots, the entries of
+ * router_keys. A node can have several keys. It must match MaxRouterKeys in
+ * the dataplane and config packages.
+ */
+#define MUP_MAX_ROUTER_KEYS 32
+
+/*
+ * router_key_v1 is one router key slot: the BLAKE2s chaining value after the
+ * key block of the keyed BLAKE2s-128 with the mac1 key of a WireGuard server,
+ * and the node ID of that server. Go compresses the key block, so the program
+ * runs only the two message blocks of an initiation. A slot with valid == 0
+ * is unset.
  */
 struct router_key_v1 {
 	__u32 h[8];
 	__u32 valid;
-	__u32 padding;
+	__u32 node;
 };
 
 /*

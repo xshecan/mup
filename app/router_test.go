@@ -185,14 +185,10 @@ func TestBuildPlanPutsTheRouterServersOnOneRoutedListener(t *testing.T) {
 	if !slices.Equal(plan.client.Listeners, wantListeners) {
 		t.Fatalf("listeners = %#v, want %#v", plan.client.Listeners, wantListeners)
 	}
-	wantKeys := map[uint8][32]byte{0: routerKey(1), 2: routerKey(3)}
-	if len(plan.client.RouterKeys) != len(wantKeys) {
+	// The slots follow the order of the router entries.
+	wantKeys := []dataplane.RouterKeySettings{{Node: 2, Key: routerKey(3)}, {Node: 0, Key: routerKey(1)}}
+	if !slices.Equal(plan.client.RouterKeys, wantKeys) {
 		t.Fatalf("router keys = %v, want %v", plan.client.RouterKeys, wantKeys)
-	}
-	for node, key := range wantKeys {
-		if plan.client.RouterKeys[node] != key {
-			t.Fatalf("router key of node %d = %x, want %x", node, plan.client.RouterKeys[node], key)
-		}
 	}
 	for index, group := range plan.client.Groups {
 		if group.ID != uint8(index) {
@@ -254,5 +250,57 @@ func TestTwoRouterOnlyServersCannotShareAServerAtRuntime(t *testing.T) {
 	}
 	if _, err := fixture.controller.AddPath("198.51.100.3:7000/udp", "beta"); err != nil {
 		t.Fatalf("AddPath on another server: %v", err)
+	}
+}
+
+// A server with three router keys, from a repeated entry and a key list, and
+// a server with one key: the plan writes four slots with the node of each key
+// and one routed listener for both servers.
+func TestBuildPlanWritesASlotForEachRouterKey(t *testing.T) {
+	t.Parallel()
+
+	router := &config.Router{
+		Listen: config.Listen{Port: 51900},
+		Servers: []config.RouterEntry{
+			{Server: "alpha", Key: routerKey(1)},
+			{Server: "beta", Key: routerKey(4)},
+			{Server: "alpha", Keys: []config.RouterKey{routerKey(2), routerKey(3)}},
+		},
+	}
+	appConfig := config.App{
+		Client: &config.Client{
+			AdvertisedIP: netip.MustParseAddr("192.0.2.10"),
+			Groups: []config.Group{
+				routedGroup(t, "alpha", config.ModeFailover, "198.51.100.1:5000/udp"),
+				routedGroup(t, "beta", config.ModeFailover, "198.51.100.2:5000/udp"),
+			},
+		},
+		Router: router,
+	}
+	if err := appConfig.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	plan, err := buildPlan(appConfig, 42, fakeResolver{catchAll: 2})
+	if err != nil {
+		t.Fatalf("buildPlan: %v", err)
+	}
+	wantKeys := []dataplane.RouterKeySettings{
+		{Node: 0, Key: routerKey(1)}, {Node: 1, Key: routerKey(4)}, {Node: 0, Key: routerKey(2)}, {Node: 0, Key: routerKey(3)},
+	}
+	if !slices.Equal(plan.client.RouterKeys, wantKeys) {
+		t.Fatalf("router keys = %v, want %v", plan.client.RouterKeys, wantKeys)
+	}
+	if want := []dataplane.ListenerSettings{{Port: 51900, NodeMask: 0b11, Routed: true}}; !slices.Equal(plan.client.Listeners, want) {
+		t.Fatalf("listeners = %#v, want %#v", plan.client.Listeners, want)
+	}
+
+	fixture := newRouterFixture(t, router, appConfig.Client.Groups...)
+	status, err := fixture.controller.Status()
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	groups := status.Client.Groups
+	if len(groups) != 2 || !groups[0].Router || groups[0].RouterKeys != 3 || !groups[1].Router || groups[1].RouterKeys != 1 {
+		t.Fatalf("groups = %#v, want 3 router keys for alpha and 1 for beta", groups)
 	}
 }

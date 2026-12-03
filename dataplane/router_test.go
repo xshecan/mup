@@ -45,7 +45,10 @@ func TestEncodeClientSettingsRejectsInvalidListeners(t *testing.T) {
 		"node without a group": func(s *ClientSettings) {
 			s.Listeners = []ListenerSettings{{Port: 51820, NodeMask: 0b101, Routed: true}}
 		},
-		"router key out of range": func(s *ClientSettings) { s.RouterKeys = map[uint8][32]byte{MaxNodes: {}} },
+		"router key node out of range": func(s *ClientSettings) { s.RouterKeys = []RouterKeySettings{{Node: MaxNodes}} },
+		"too many router keys": func(s *ClientSettings) {
+			s.RouterKeys = make([]RouterKeySettings, MaxRouterKeys+1)
+		},
 	}
 	for name, change := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -58,7 +61,10 @@ func TestEncodeClientSettingsRejectsInvalidListeners(t *testing.T) {
 	}
 	settings := testClientSettings()
 	settings.Listeners = []ListenerSettings{{Port: 51820, NodeMask: 0b11, Routed: true}, {IP: netip.MustParseAddr("192.0.2.10"), Port: 51820, NodeMask: 1}}
-	settings.RouterKeys = map[uint8][32]byte{0: {1}, 1: {2}}
+	settings.RouterKeys = make([]RouterKeySettings, MaxRouterKeys)
+	for slot := range settings.RouterKeys {
+		settings.RouterKeys[slot] = RouterKeySettings{Node: uint8(slot % 2), Key: [32]byte{byte(slot + 1)}}
+	}
 	if _, _, _, _, err := encodeClientSettings(settings); err != nil {
 		t.Fatalf("valid listeners: %v", err)
 	}
@@ -68,15 +74,25 @@ func TestEncodeRouterKeyHoldsTheStateAfterTheKeyBlock(t *testing.T) {
 	t.Parallel()
 
 	key := router.Mac1Key([32]byte{1, 2, 3})
-	encoded := encodeRouterKey(key)
-	if encoded.Valid != 1 || encoded.H != router.Mac1State(key) {
+	encoded := encodeRouterKey(5, key)
+	if encoded.Valid != 1 || encoded.Node != 5 || encoded.H != router.Mac1State(key) {
 		t.Fatalf("router key = %#v", encoded)
 	}
-	if err := applyRouterKey(&valueMap{}, MaxNodes, key); err == nil {
+	written := &valueMap{}
+	if err := applyRouterKey(written, MaxRouterKeys-1, 5, key); err != nil || written.value != encoded {
+		t.Fatalf("applyRouterKey = %#v %v", written.value, err)
+	}
+	if err := applyRouterKey(&valueMap{}, 0, MaxNodes, key); err == nil {
 		t.Fatal("applyRouterKey took a node out of range")
+	}
+	if err := applyRouterKey(&valueMap{}, MaxRouterKeys, 0, key); err == nil {
+		t.Fatal("applyRouterKey took a slot out of range")
 	}
 	cleared := &valueMap{}
 	if err := clearRouterKey(cleared, 3); err != nil || cleared.value != (mupRouterKeyV1{}) {
 		t.Fatalf("clearRouterKey = %#v %v", cleared.value, err)
+	}
+	if err := clearRouterKey(&valueMap{}, MaxRouterKeys); err == nil {
+		t.Fatal("clearRouterKey took a slot out of range")
 	}
 }

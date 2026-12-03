@@ -37,10 +37,13 @@ struct {
 	__type(value, struct client_listener_v1);
 } client_listeners SEC(".maps");
 
-/* router_keys holds the router key of each node, by node ID. */
+/*
+ * router_keys holds the router key slots. Each slot has one key and the node
+ * ID of its server, and a node can have several slots.
+ */
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, MUP_MAX_NODES);
+	__uint(max_entries, MUP_MAX_ROUTER_KEYS);
 	MUP_PINNED;
 	__type(key, __u32);
 	__type(value, struct router_key_v1);
@@ -671,7 +674,9 @@ static __always_inline __u32 mup_packet_length(const struct mup_packet *packet)
  * router_scratch holds the BLAKE2s work of the router, so it takes no stack:
  * the chaining value h, the working state v and the message block m of a
  * compression, the initiation bytes 0 to 115 as words with zero padding to
- * two blocks, and the mac1 field. It holds no state, so it is not pinned.
+ * two blocks, and the mac1 field. node_mask holds the nodes of the listener,
+ * and node the node of the first matching key, or -1. It holds no state, so
+ * it is not pinned.
  */
 struct router_scratch {
 	__u32 h[8];
@@ -679,6 +684,8 @@ struct router_scratch {
 	__u32 m[16];
 	__u32 words[32];
 	__u32 mac[4];
+	__u32 node_mask;
+	__s32 node;
 };
 
 struct {
@@ -776,20 +783,63 @@ static __always_inline void mup_blake2s_compress(struct router_scratch *s,
 }
 
 /*
- * mup_router_match returns the first node in node_mask whose router key
- * gives the mac1 of the handshake initiation in the UDP packet skb, or -1.
- * The router key holds the chaining value after the key block, so each
- * candidate takes two compressions: bytes 0 to 63 up to byte 128 of the
- * keyed hash, then bytes 64 to 115 with zero padding up to byte 180, the
- * last block. The first 16 bytes of the output are the mac1. All running
- * values live in router_scratch, and the verifier checks this global
+ * mup_router_try_key is the bpf_loop callback of mup_router_match. It checks
+ * the router key slot "slot" against the initiation in router_scratch. A slot
+ * matches when it is valid, its node is in node_mask, and its key gives the
+ * mac1 of the initiation. The key holds the chaining value after the key
+ * block, so a slot takes two compressions: bytes 0 to 63 up to byte 128 of
+ * the keyed hash, then bytes 64 to 115 with zero padding up to byte 180, the
+ * last block. The first 16 bytes of the output are the mac1. On a match it
+ * writes the node to router_scratch and returns 1, which ends the loop.
+ */
+static long mup_router_try_key(__u32 slot, void *unused)
+{
+	struct router_scratch *s;
+	struct router_key_v1 *key;
+	__u32 scratch_key = 0;
+	__u32 index = slot;
+	__u32 node;
+
+	s = bpf_map_lookup_elem(&router_scratch, &scratch_key);
+	if (!s)
+		return 1;
+	key = bpf_map_lookup_elem(&router_keys, &index);
+	if (!key || !key->valid)
+		return 0;
+	node = key->node;
+	if (node >= MUP_MAX_NODES || !((s->node_mask >> node) & 1))
+		return 0;
+#pragma clang loop unroll(full)
+	for (int word = 0; word < 8; word++)
+		s->h[word] = key->h[word];
+#pragma clang loop unroll(disable)
+	for (__u32 block = 0; block < 2; block++) {
+		const __u32 *words = s->words + (block & 1) * 16;
+
+#pragma clang loop unroll(full)
+		for (int word = 0; word < 16; word++)
+			s->m[word] = MUP_LE32(words[word]);
+		mup_blake2s_compress(s, block ? 180 : 128, block);
+	}
+	if (s->h[0] != MUP_LE32(s->mac[0]) || s->h[1] != MUP_LE32(s->mac[1]) ||
+	    s->h[2] != MUP_LE32(s->mac[2]) || s->h[3] != MUP_LE32(s->mac[3]))
+		return 0;
+	s->node = node;
+	return 1;
+}
+
+/*
+ * mup_router_match returns the node of the first router key slot that gives
+ * the mac1 of the handshake initiation in the UDP packet skb and whose node
+ * is in node_mask, or -1. It walks the slots with bpf_loop, so the verifier
+ * checks the BLAKE2s work of a slot once and not once for each slot. All
+ * running values live in router_scratch, and the verifier checks this global
  * function once.
  */
 __attribute__((noinline)) int mup_router_match(struct __sk_buff *skb,
 					       __u32 node_mask)
 {
 	struct router_scratch *s;
-	struct router_key_v1 *key;
 	__u32 scratch_key = 0;
 
 	s = bpf_map_lookup_elem(&router_scratch, &scratch_key);
@@ -803,35 +853,11 @@ __attribute__((noinline)) int mup_router_match(struct __sk_buff *skb,
 	s->words[29] = 0;
 	s->words[30] = 0;
 	s->words[31] = 0;
-
-#pragma clang loop unroll(disable)
-	for (__u32 node = 0; node < MUP_MAX_NODES; node++) {
-		__u32 index = node;
-
-		if (!((node_mask >> node) & 1))
-			continue;
-		key = bpf_map_lookup_elem(&router_keys, &index);
-		if (!key || !key->valid)
-			continue;
-#pragma clang loop unroll(full)
-		for (int word = 0; word < 8; word++)
-			s->h[word] = key->h[word];
-#pragma clang loop unroll(disable)
-		for (__u32 block = 0; block < 2; block++) {
-			const __u32 *words = s->words + (block & 1) * 16;
-
-#pragma clang loop unroll(full)
-			for (int word = 0; word < 16; word++)
-				s->m[word] = MUP_LE32(words[word]);
-			mup_blake2s_compress(s, block ? 180 : 128, block);
-		}
-		if (s->h[0] == MUP_LE32(s->mac[0]) &&
-		    s->h[1] == MUP_LE32(s->mac[1]) &&
-		    s->h[2] == MUP_LE32(s->mac[2]) &&
-		    s->h[3] == MUP_LE32(s->mac[3]))
-			return node;
-	}
-	return -1;
+	s->node_mask = node_mask;
+	s->node = -1;
+	if (bpf_loop(MUP_MAX_ROUTER_KEYS, mup_router_try_key, (void *)0, 0) < 0)
+		return -1;
+	return s->node;
 }
 
 /*

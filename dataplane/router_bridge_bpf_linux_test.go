@@ -29,7 +29,7 @@ var (
 func routerBridgeCollection(t *testing.T, target netip.AddrPort, source netip.Addr) *ebpf.Collection {
 	t.Helper()
 	collection := routerClientCollection(t, true)
-	putMapEntry(t, collection, "router_keys", uint32(2), encodeRouterKey(routerKeyC))
+	putMapEntry(t, collection, "router_keys", uint32(2), encodeRouterKey(2, routerKeyC))
 	key, value, err := encodeListener(ListenerSettings{Port: 51820, NodeMask: 0b111, Routed: true})
 	if err != nil {
 		t.Fatal(err)

@@ -51,7 +51,7 @@ A bridge is a second host between a client and a server. It passes the ingress o
 
 ## Requirements
 
-- Linux 6.6 or later, with TCX and a bpffs mount at `/sys/fs/bpf`
+- Linux 6.6 or later, with TCX and a bpffs mount at `/sys/fs/bpf`. The router needs the `bpf_loop` helper of Linux 5.17 or later, which Linux 6.6 includes
 - Root, or the capabilities to load BPF programs, attach TCX links, open raw ICMP sockets, and bind sockets to interfaces
 - IPv4 between the peers, the client, the server, and the target
 - Go 1.27.3 or later to build, and clang/LLVM to change the BPF code
@@ -154,7 +154,8 @@ server:
 | `client.servers[].listen` | `-p` | Optional when the group has a router entry. The address where the group receives packets from its peers, as `PORT` or `IPV4:PORT`. A `PORT` alone means every local address. |
 | `router.listen` | None | The address that the groups of the router share, as `PORT` or `IPV4:PORT`. See [Servers and the router](#servers-and-the-router). |
 | `router.servers[].server` | None | The name of a group on the router. |
-| `router.servers[].key` | None | The router key of the WireGuard server of that group, in the form `h1:BASE64`. Run `mupctl hash-key PUBLIC_KEY` to get it. |
+| `router.servers[].key` | None | The router key of the WireGuard server of that group, in the form `h1:BASE64`. Run `mupctl hash-key PUBLIC_KEY` to get it. Use `key` or `keys`, not both. |
+| `router.servers[].keys` | None | A list of router keys, in the form `h1:BASE64`, for a group with more than one WireGuard server. The list cannot be empty. |
 | `client.servers[].mode` | `--mode` | Optional. The path mode of the group. The default is `failover`. |
 | `client.servers[].tolerance` | `--tolerance` | Optional. The loss tolerance of the group, as a percent from 0.1 to 100, for example `5%`. A path above the tolerance is degraded. The default is none. See [Loss tolerance and latency choice](#loss-tolerance-and-latency-choice). |
 | `client.servers[].prefer` | `--prefer` | Optional. `latency` makes the failover mode pick the path with the lowest RTT. The values are `latency` and `order`. The default is `order`, which keeps the existing choice. In another mode, `latency` is rejected. |
@@ -519,7 +520,7 @@ Run `mupctl hash-key` with the public key of the WireGuard server of the group. 
 mupctl hash-key PUBLIC_KEY
 ```
 
-The output has the form `h1:BASE64`. Put it in the `key` of the router entry. The hash cannot give back the public key. A raw WireGuard key in the `key` field is an error:
+The output has the form `h1:BASE64`. Put it in the `key` of the router entry, or in its `keys` list. The hash cannot give back the public key. A raw WireGuard key in the `key` field is an error:
 
 ```text
 this looks like a raw WireGuard key. Run mupctl hash-key PUBLIC_KEY and put the h1: value here
@@ -552,6 +553,25 @@ router:
 
 In this example, `alpha` has no `listen`, so its peers use port 51900 only. The group `beta` has its own port, 51821, and it is also on the router. So its peers can use port 51821 or port 51900.
 
+### Several keys for one server
+
+One group can lead to several WireGuard servers, for example when the target host runs three WireGuard interfaces. Each WireGuard server has its own public key, so the group needs one router key for each. An entry takes `key` for one key, or `keys` for a list of keys. An entry cannot have both, and a `keys` list cannot be empty. You can also repeat the entry of a server. All entries of one server form one node, and their keys join.
+
+```yaml
+router:
+  listen: 51900
+  servers:
+    - server: alpha
+      keys:
+        - h1:BASE64_OF_THE_FIRST_HASH
+        - h1:BASE64_OF_THE_SECOND_HASH
+        - h1:BASE64_OF_THE_THIRD_HASH
+    - server: beta
+      key: h1:BASE64_OF_THE_FOURTH_HASH
+```
+
+A handshake that matches any of the three keys of `alpha` goes to `alpha`. A handshake that matches the key of `beta` goes to `beta`. The client needs Linux 5.17 or later for this, because the router walks the keys with the `bpf_loop` helper.
+
 ### How the router works
 
 - A handshake initiation on the router port goes to the group with the matching key. If no key matches, MUP drops the packet and counts the drop reason 27 `ROUTER_NO_MATCH`.
@@ -566,15 +586,16 @@ In this example, `alpha` has no `listen`, so its peers use port 51900 only. The 
 - A `server` name is 1 to 31 lowercase letters, digits, or hyphens. It starts with a letter or a digit.
 - A client has at most 8 groups and router bridges together.
 - The `listen` addresses of two groups must not overlap, and no `listen` can overlap the router `listen`. A port on every local address overlaps the same port on one address.
-- Each router entry names a group of the client or a router bridge target. Each group has one entry at most. Two entries cannot have the same key.
+- Each router entry names a group of the client or a router bridge target. A group can have several entries, and their keys join. No two keys can be the same, in one entry or in two.
+- A router has at most 32 keys in all entries together. The limit of 8 groups and router bridges stays.
 - A group without a `listen` sends the router port in its frames. Two such groups must not use the same MUP server address. A MUP server knows one group for each listen port of a client.
-- Each router entry needs a `key`, and the router needs at least one entry.
+- Each router entry needs a `key` or a `keys` list, not both. The router needs at least one entry.
 
 ### Router bridge
 
 A router bridge is a router entry that sends its peers straight to a WireGuard endpoint. It uses no MUP paths and no MUP server. The endpoint can run on the client host or on another host. The client changes the addresses of each packet in BPF, which is NAT. This entry is the router bridge. It is not the MUP bridge role that the [Bridges](#bridges) section describes.
 
-A router bridge has a `bridge` key with an IPv4 `IP:PORT` in place of a `server` name. It also needs the `key` of the WireGuard server that runs at the target. Get it with `mupctl hash-key`, as above.
+A router bridge has a `bridge` key with an IPv4 `IP:PORT` in place of a `server` name. It also needs the `key` of the WireGuard server that runs at the target, or a `keys` list when the target has several WireGuard servers. Get each key with `mupctl hash-key`, as above.
 
 ```yaml
 client:
@@ -595,6 +616,20 @@ router:
 
 Here a handshake with the mac1 of the first key goes to `alpha` over its MUP paths. A handshake with the mac1 of the second key goes to the WireGuard that listens on 127.0.0.1:51830.
 
+A router bridge can have several keys in the same way as a server. Entries with the same `bridge` target form one router bridge, and their keys join:
+
+```yaml
+router:
+  listen: 51820
+  servers:
+    - server: alpha
+      key: h1:BASE64_OF_THE_HASH
+    - bridge: 127.0.0.1:51830
+      keys:
+        - h1:BASE64_OF_THE_FIRST_HASH
+        - h1:BASE64_OF_THE_SECOND_HASH
+```
+
 How the NAT works:
 
 - The target sees the source address of the route to it. For a loopback target, this is 127.0.0.1.
@@ -609,12 +644,12 @@ Rules for a router bridge:
 - Keep the ports 61441 to 65535 out of `net.ipv4.ip_local_port_range` on the client host. A local program that uses one of these ports can then not clash with a peer.
 - An entry has one of `server` and `bridge`.
 - A router bridge needs an IPv4 target, not 0.0.0.0, and a port from 1 to 65535.
-- Two router bridges cannot have the same target. No two router entries can have the same key.
-- Servers and router bridges together count toward the limit of 8. The servers take the first IDs, and the router bridges take the next IDs.
+- Entries with the same target form one router bridge. No two keys can be the same. The router has at most 32 keys in all.
+- Servers and router bridges together count toward the limit of 8. A router bridge counts once, however many keys it has. The servers take the first IDs, and the router bridges take the next IDs.
 - The client still needs at least one server with routes.
 - A router bridge has no registration, paths, or health.
 
-mupctl and the API call a router bridge `bridge IP:PORT`, for example `bridge 127.0.0.1:51830`. `mupctl status` and `mupctl groups` show the router bridges in a table with the columns NAME, TARGET, SOURCE, and PEERS. The source is the address that the client sends from. A peer on a router bridge shows this name as its server. The flag `--server` does not accept a router bridge, because a router bridge has no paths or modes.
+mupctl and the API call a router bridge `bridge IP:PORT`, for example `bridge 127.0.0.1:51830`. `mupctl status` and `mupctl groups` show the router bridges in a table with the columns NAME, TARGET, SOURCE, KEYS, and PEERS. The KEYS column shows the number of router keys of the router bridge. The source is the address that the client sends from. A peer on a router bridge shows this name as its server. The flag `--server` does not accept a router bridge, because a router bridge has no paths or modes.
 
 ## Docker Compose
 
@@ -716,7 +751,7 @@ mup bridge -s SERVER_IP -p PORT[-LAST] [-a CIDR] [-a ...] [--control-socket PATH
 | Command | Role | What it does |
 | --- | --- | --- |
 | `mupctl status` | all | Shows an overview. A client lists its groups and paths, and a server lists its clients. A bridge shows its server and the packets that it sent in each direction. A bridge with more than one entry shows a table with the columns SERVER, PORT and ALLOW, with one row for each entry. The packet counters and the drop counters are for the whole bridge. |
-| `mupctl groups` | client | Lists the groups with their name (SERVER), listen address, mode, healthy paths, and peers. The LISTEN column shows the own listen address of the group, `router` for the router listener, or both. |
+| `mupctl groups` | client | Lists the groups with their name (SERVER), listen address, mode, healthy paths, and peers. The LISTEN column shows the own listen address of the group, `router` for the router listener, or both. A group with more than one router key shows `router (3 keys)`, with its key count. |
 | `mupctl paths` | client | Lists the paths with their server port, return IP, state, the age of the last answer, round-trip time, and loss. With `-o wide`, it also shows the port range, the source range (SRC), the priority, and the missed ACKs. It also shows the average RTT, the jitter, the data loss, the probe loss, the bandwidth limit, and the rate. |
 | `mupctl members` | both | Lists the pool members of ingress paths on a client and egress paths on a server, with their state, RTT, jitter, and probe loss. See [Path measurement](#path-measurement). |
 | `mupctl peers` | both | Lists the WireGuard peers of a client, or the peer routes of a server. |
@@ -799,7 +834,7 @@ Add a `control` section to the YAML file of the daemon:
 
 ```yaml
 control:
-  listen: 9500
+  listen: 6766
   private_key: wMLcfGq1DuQXjJ8C0y9SfsmeOQy3Cz9Xm0q5q6u2Q2g=
   public_key: Gk3rQ1f2m8k0o3sJ8lV1n5b7c9d1e3f5h7j9l1n3p5s=
 ```
@@ -848,10 +883,10 @@ current: alpha
 private_key: 0Fk1o2p3q4r5s6t7u8v9w0x1y2z3A4B5C6D7E8F9G0H=
 contexts:
   - name: alpha
-    address: 192.0.2.10:9500
+    address: 192.0.2.10:6766
     public_key: Gk3rQ1f2m8k0o3sJ8lV1n5b7c9d1e3f5h7j9l1n3p5s=
   - name: beta
-    address: 198.51.100.20:9500
+    address: 198.51.100.20:6766
     public_key: Hq4sR2g3n9l1p4tK9mW2o6c8d0e2f4g6i8k0m2o4q6t=
 ```
 
@@ -1099,6 +1134,7 @@ The [control port](#control-port) is the exception. It authenticates and encrypt
 - IPv4 only, with no IPv4 options and no fragments.
 - Up to 8 paths, up to 8 egress paths, and up to 4095 peers per client, shared by all of its groups. The bridges of a direction count as its paths.
 - Up to 8 groups per client. A group needs a `listen`, a router entry, or both.
+- Up to 32 router keys per client, over all router entries. A server or a router bridge can have several keys.
 - Up to 8 entries per bridge. The port ranges of the entries must not overlap.
 - A reply on an egress bridge is 20 bytes larger between the server and the bridge. At a path MTU of 1500, it needs a WireGuard MTU of 1420 or less.
 - Up to 1024 peers from one source IP on a client.

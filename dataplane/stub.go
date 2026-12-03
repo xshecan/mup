@@ -113,7 +113,7 @@ func (*Runtime) DeleteListener(netip.Addr, uint16) error {
 	return ErrUnsupportedPlatform
 }
 
-func (*Runtime) SetRouterKey(uint8, [32]byte) error {
+func (*Runtime) SetRouterKey(uint8, uint8, [32]byte) error {
 	return ErrUnsupportedPlatform
 }
 

@@ -115,13 +115,11 @@ func buildPlan(appConfig config.App, nonce uint64, resolver routeResolver) (runt
 				IP: listener.Listen.IP, Port: listener.Listen.Port, NodeMask: listener.NodeMask(), Routed: listener.Routed,
 			})
 		}
-		if appConfig.Router != nil {
-			settings.RouterKeys = make(map[uint8][32]byte)
-			for index, group := range client.Groups {
-				if entry, ok := appConfig.Router.Entry(group.Name); ok {
-					settings.RouterKeys[uint8(index)] = entry.Key
-				}
-			}
+		// Each router entry takes one router key slot, in the order of the
+		// entries. A server or a router bridge with several entries has
+		// several slots with its node ID.
+		for _, slot := range client.RouterSlots(appConfig.Router) {
+			settings.RouterKeys = append(settings.RouterKeys, dataplane.RouterKeySettings{Node: uint8(slot.Node), Key: slot.Key})
 		}
 		// A router bridge takes the node ID after the servers. It has no
 		// registration, paths or health: the client sends its peers straight
@@ -135,7 +133,6 @@ func buildPlan(appConfig config.App, nonce uint64, resolver routeResolver) (runt
 				settings.RouterBridges = make(map[uint8]dataplane.RouterBridgeSettings)
 			}
 			settings.RouterBridges[uint8(bridge.Node)] = resolved
-			settings.RouterKeys[uint8(bridge.Node)] = bridge.Key
 			attachIfindexes = append(attachIfindexes, resolved.Ifindex)
 		}
 		settings.HealthyMask = (uint32(1)<<len(settings.Paths) - 1) &^ ingressReflectMask

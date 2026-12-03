@@ -143,14 +143,15 @@ func (p *clientPath) runtimePath() config.Path {
 type pathGroup struct {
 	settings dataplane.GroupSettings
 	// name is the name of the server entry of the group, and listen is its
-	// own listen address, which is unset when the group has none. routed
-	// marks a group with a router entry. listenPort is the listen port that
+	// own listen address, which is unset when the group has none. routerKeys
+	// counts the router entries of the group, each with one key, and a group
+	// with one or more is on the router listener. listenPort is the listen port that
 	// the group sends in its frames: its own listen port, or the router port.
 	// The mup servers know the group by it, so it only fills and checks the
 	// frames. Inside the client, the ID of settings names the group.
 	name       string
 	listen     config.Listen
-	routed     bool
+	routerKeys int
 	listenPort uint16
 	egresses   *egressSet
 	// policy is the loss tolerance and the path choice of the ingress paths.
@@ -170,11 +171,12 @@ type pathGroup struct {
 	hasHead bool
 }
 
-// routerBridge is one router bridge of the client: its node ID and the
-// settings that the dataplane has.
+// routerBridge is one router bridge of the client: its node ID, the
+// settings that the dataplane has, and the number of its router keys.
 type routerBridge struct {
 	node     uint8
 	settings dataplane.RouterBridgeSettings
+	keys     int
 }
 
 // name is the display name of the router bridge.
@@ -309,7 +311,7 @@ func newClientController(
 			configured := client.Groups[index]
 			current.name = configured.Name
 			current.listen = configured.Listen
-			_, current.routed = router.Entry(configured.Name)
+			current.routerKeys = len(router.ServerKeys(configured.Name))
 			current.listenPort = configured.WireListenPort(router)
 			current.policy = ingressPolicy(client.Groups[index])
 			egress = egressSettings(client.Groups[index])
@@ -323,9 +325,13 @@ func newClientController(
 		}
 		groups = append(groups, current)
 	}
+	bridgeKeys := make(map[uint8]int)
+	for _, bridge := range client.RouterBridges(router) {
+		bridgeKeys[uint8(bridge.Node)] = len(bridge.Keys)
+	}
 	bridges := make([]routerBridge, 0, len(settings.RouterBridges))
 	for _, node := range slices.Sorted(maps.Keys(settings.RouterBridges)) {
-		bridges = append(bridges, routerBridge{node: node, settings: settings.RouterBridges[node]})
+		bridges = append(bridges, routerBridge{node: node, settings: settings.RouterBridges[node], keys: bridgeKeys[node]})
 	}
 	return &clientController{
 		client:        client,
@@ -1232,7 +1238,8 @@ func (c *clientController) groupsLocked(paths []api.Path, routes []dataplane.Cli
 	for _, group := range c.groups {
 		converted := api.Group{
 			Server:           group.name,
-			Router:           group.routed,
+			Router:           group.routerKeys > 0,
+			RouterKeys:       group.routerKeys,
 			WirePort:         group.listenPort,
 			Mode:             group.settings.Mode.String(),
 			TolerancePercent: group.policy.tolerance.Percent(),
@@ -1284,9 +1291,10 @@ func (c *clientController) routerBridgesLocked(routes []dataplane.ClientRoute) [
 	bridges := make([]api.RouterBridge, 0, len(c.bridges))
 	for _, bridge := range c.bridges {
 		converted := api.RouterBridge{
-			Name:   bridge.name(),
-			Target: bridge.settings.Target.String(),
-			Source: bridge.settings.Source.String(),
+			Name:       bridge.name(),
+			Target:     bridge.settings.Target.String(),
+			Source:     bridge.settings.Source.String(),
+			RouterKeys: bridge.keys,
 		}
 		for _, route := range routes {
 			if route.Node == bridge.node {

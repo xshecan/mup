@@ -28,8 +28,8 @@ type configurationMaps struct {
 	// egress path slot.
 	pathSrc configurationMap
 	downSrc configurationMap
-	// listeners holds the listen addresses, and routerKeys the router key of
-	// each node.
+	// listeners holds the listen addresses, and routerKeys the router key
+	// slots.
 	listeners  configurationMap
 	routerKeys configurationMap
 	// routerBridges holds the router bridge of each node, and
@@ -114,13 +114,13 @@ func applyClientSettings(maps configurationMaps, settings ClientSettings) error 
 	// The router keys, the router bridges and the groups come before the
 	// listeners, so a new listener finds the nodes that it names.
 	if maps.routerKeys != nil {
-		for node := range uint8(MaxNodes) {
+		for slot := range MaxRouterKeys {
 			var encoded mupRouterKeyV1
-			if key, ok := settings.RouterKeys[node]; ok {
-				encoded = encodeRouterKey(key)
+			if slot < len(settings.RouterKeys) {
+				encoded = encodeRouterKey(settings.RouterKeys[slot].Node, settings.RouterKeys[slot].Key)
 			}
-			if err := maps.routerKeys.Update(uint32(node), encoded, ebpf.UpdateAny); err != nil {
-				return fmt.Errorf("update router key of node %d: %w", node, err)
+			if err := maps.routerKeys.Update(uint32(slot), encoded, ebpf.UpdateAny); err != nil {
+				return fmt.Errorf("update router key %d: %w", slot, err)
 			}
 		}
 	}
@@ -221,26 +221,29 @@ func applyListener(listeners configurationMap, listener ListenerSettings) error 
 	return nil
 }
 
-// applyRouterKey writes the router key of a node from the mac1 key of its
-// WireGuard server.
-func applyRouterKey(routerKeys configurationMap, node uint8, key [32]byte) error {
+// applyRouterKey writes one router key slot: the mac1 key of a WireGuard
+// server and the node ID of the server.
+func applyRouterKey(routerKeys configurationMap, slot, node uint8, key [32]byte) error {
+	if err := checkRouterKeySlot(slot); err != nil {
+		return err
+	}
 	if err := checkNode(node); err != nil {
 		return err
 	}
-	if err := routerKeys.Update(uint32(node), encodeRouterKey(key), ebpf.UpdateAny); err != nil {
-		return fmt.Errorf("update router key of node %d: %w", node, err)
+	if err := routerKeys.Update(uint32(slot), encodeRouterKey(node, key), ebpf.UpdateAny); err != nil {
+		return fmt.Errorf("update router key %d: %w", slot, err)
 	}
 	return nil
 }
 
-// clearRouterKey removes the router key of a node, so the router matches no
-// initiation to it.
-func clearRouterKey(routerKeys configurationMap, node uint8) error {
-	if err := checkNode(node); err != nil {
+// clearRouterKey empties one router key slot, so the router matches no
+// initiation with its key.
+func clearRouterKey(routerKeys configurationMap, slot uint8) error {
+	if err := checkRouterKeySlot(slot); err != nil {
 		return err
 	}
-	if err := routerKeys.Update(uint32(node), mupRouterKeyV1{}, ebpf.UpdateAny); err != nil {
-		return fmt.Errorf("clear router key of node %d: %w", node, err)
+	if err := routerKeys.Update(uint32(slot), mupRouterKeyV1{}, ebpf.UpdateAny); err != nil {
+		return fmt.Errorf("clear router key %d: %w", slot, err)
 	}
 	return nil
 }

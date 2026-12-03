@@ -65,7 +65,7 @@ func TestMupCollectionSpec(t *testing.T) {
 		"up_reflect_flowlets":      {ebpf.LRUHash, 16384},
 		"reflector_flowlets":       {ebpf.LRUHash, 16384},
 		"client_listeners":         {ebpf.Hash, 16},
-		"router_keys":              {ebpf.Array, MaxNodes},
+		"router_keys":              {ebpf.Array, MaxRouterKeys},
 		"router_index_node":        {ebpf.LRUHash, 4096},
 		"router_bridges":           {ebpf.Array, MaxNodes},
 		"router_bridge_by_target":  {ebpf.Hash, MaxNodes},

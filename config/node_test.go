@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -159,14 +160,14 @@ router:
 	}
 	router := app.Router
 	want := []RouterEntry{{Server: "alpha", Key: testKey(1)}, {Server: "beta", Key: testKey(2)}}
-	if router == nil || router.Listen != (Listen{Port: 51820}) || !slices.Equal(router.Servers, want) {
+	if router == nil || router.Listen != (Listen{Port: 51820}) || !reflect.DeepEqual(router.Servers, want) {
 		t.Fatalf("router = %#v", router)
 	}
-	if entry, ok := router.Entry("beta"); !ok || entry.Key != testKey(2) {
-		t.Fatalf("Entry(beta) = %v, %v", entry, ok)
+	if keys := router.ServerKeys("beta"); !slices.Equal(keys, []RouterKey{testKey(2)}) {
+		t.Fatalf("ServerKeys(beta) = %v", keys)
 	}
-	if _, ok := router.Entry("local"); ok {
-		t.Fatal("Entry(local) found an entry")
+	if keys := router.ServerKeys("local"); keys != nil {
+		t.Fatalf("ServerKeys(local) = %v, want none", keys)
 	}
 	for index, port := range []uint16{51825, 51820, 51821} {
 		if got := groups[index].WireListenPort(router); got != port {
@@ -225,7 +226,7 @@ client:
 		"raw router key":     {entry(raw), "this looks like a raw WireGuard key. Run mupctl hash-key PUBLIC_KEY and put the h1: value here"},
 		"short key":          {entry("h1:AAAA"), "invalid router key"},
 		"no key":             {servers + "router:\n  listen: 51820\n  servers:\n    - server: alpha\n", "router entry of server alpha needs a key"},
-		"unknown entry key":  {entry(testKey(1).String()) + "      keys: 1\n", "keys"},
+		"unknown entry key":  {entry(testKey(1).String()) + "      hash: 1\n", "hash"},
 		"unknown router key": {entry(testKey(1).String()) + "  extra: 1\n", "extra"},
 		"router alone": {server + "router:\n  listen: 51820\n  servers:\n    - server: alpha\n      key: " + testKey(1).String() + "\n",
 			"router needs a client"},
@@ -279,7 +280,8 @@ func TestClientValidateServersAndRouter(t *testing.T) {
 			routerOf(t, "192.0.2.10:51820", "alpha")},
 		"one server IP on two wire ports": {[]Group{alpha, group(t, "beta", "51821", "198.51.100.1:6000/udp")},
 			routerOf(t, "51820", "alpha")},
-		"eight servers": {nine[:8], nil},
+		"eight servers":            {nine[:8], nil},
+		"two entries for a server": {[]Group{alpha, beta}, routerOf(t, "51820", "alpha", "beta", "alpha")},
 	}
 	for name, test := range good {
 		t.Run(name, func(t *testing.T) {
@@ -320,8 +322,8 @@ func TestClientValidateServersAndRouter(t *testing.T) {
 		"router without servers":  {[]Group{group(t, "alpha", "51821", "198.51.100.1:5000/udp")}, &Router{Listen: Listen{Port: 51820}}, "router needs at least one server"},
 		"router for an unknown server": {[]Group{alpha}, routerOf(t, "51820", "alpha", "beta"),
 			`router entry 2: the server "beta" does not exist`},
-		"two entries for a server": {[]Group{alpha, beta}, routerOf(t, "51820", "alpha", "beta", "alpha"),
-			"router has two entries for the server alpha"},
+		"same key twice for a server": {[]Group{alpha}, &Router{Listen: Listen{Port: 51820}, Servers: []RouterEntry{{Server: "alpha", Key: testKey(1)}, {Server: "alpha", Key: testKey(1)}}},
+			"router has the same key twice for server alpha"},
 		"equal keys": {[]Group{alpha, beta}, &Router{Listen: Listen{Port: 51820}, Servers: []RouterEntry{{Server: "alpha", Key: testKey(1)}, {Server: "beta", Key: testKey(1)}}},
 			"router entries of the servers alpha and beta have the same key"},
 		"zero key": {[]Group{alpha}, &Router{Listen: Listen{Port: 51820}, Servers: []RouterEntry{{Server: "alpha"}}}, "needs a key"},

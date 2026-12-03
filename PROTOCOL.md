@@ -315,13 +315,17 @@ mac1     = BLAKE2s-128(key = mac1_key, data = bytes 0..115)
 
 The second line is the keyed BLAKE2s with a 32-byte key and a 16-byte output. So mac1 is a proof of the public key, and nobody needs the private key to check it.
 
-The configuration holds `mac1_key` for each group on the router, in the form `h1:` and the base64 of the 32 bytes. It does not hold the public key. The command `mupctl hash-key` computes it. Go computes the BLAKE2s state after the key block of each key and writes it to `router_keys`. So the program runs only the two message blocks of the initiation for each candidate group. The program keeps its working values in the per-CPU map `router_scratch`, which is not pinned. The loop over the groups has the constant bound of 8.
+The configuration holds `mac1_key` for each group on the router, in the form `h1:` and the base64 of the 32 bytes. It does not hold the public key. The command `mupctl hash-key` computes it. Go computes the BLAKE2s state after the key block of each key and writes it to a slot of `router_keys`. So the program runs only the two message blocks of the initiation for each candidate key. The program keeps its working values in the per-CPU map `router_scratch`, which is not pinned.
+
+A group can have several keys, so the router keeps a list of key slots and not one key for each group. The map `router_keys` has 32 slots. Each slot holds the 8 words `h` of the BLAKE2s state, a `valid` flag, and the `node` ID of the group or router bridge that owns the key. A group takes one slot for each of its keys. The slots follow the order of the router entries, and the keys of each entry follow their order in the entry. A slot with `valid` set to 0 is unused.
+
+The function `mup_router_match` walks the slots with the `bpf_loop` helper, with the constant bound of 32. The helper needs Linux 5.17 or later. For each slot, the callback skips the slot when `valid` is 0 or when its `node` is not in the mask of the listener. Then it checks mac1. The first slot that passes both checks wins, and its `node` is the group of the peer.
 
 ### Picking the group
 
 The program looks up the listener of the packet. If the listener is not routed, its one group gets the packet. On a routed listener, the program follows these rules in order:
 
-1. A handshake initiation (type 1) goes to the first group of the listener whose mac1 matches. If no group matches, the program drops the packet and counts reason 27 `ROUTER_NO_MATCH`. A packet that is too short to read its type counts reason 6.
+1. A handshake initiation (type 1) goes to the node of the first slot whose node is in the mask of the listener and whose mac1 matches. If no slot matches, the program drops the packet and counts reason 27 `ROUTER_NO_MATCH`. A packet that is too short to read its type counts reason 6.
 2. Any other packet from a known peer endpoint goes to the group in the record of that endpoint.
 3. A transport packet (type 4) or a cookie reply (type 3) from an unknown endpoint goes to the group of its receiver index. The receiver index is at bytes 4 to 7. If `router_index_node` has no entry for the index, the program drops the packet and counts reason 28 `ROUTER_UNKNOWN`.
 4. Any other packet from an unknown endpoint counts reason 28.
@@ -344,7 +348,10 @@ A group on the router can have its own listen too. A group with no own listen se
 - A group name has 1 to 31 characters from `a-z`, `0-9`, and `-`, and it starts with a letter or a digit. Names are unique.
 - A group needs a `listen`, a router entry, or both.
 - The own listen addresses of the groups are unique, and none overlaps the router listen. The same port on any address and on one address overlap.
-- Each router entry names an existing group, a group has at most one entry, and each entry has a key. No two entries have one key.
+- Each router entry names an existing group. A group can have several entries, and their keys join into one node.
+- An entry has `key` or `keys`, not both. A `keys` list cannot be empty.
+- No two keys are the same, in one entry or in two. A client has at most 32 router keys over all entries, and this is the number of slots of `router_keys`.
+- A client needs Linux 5.17 or later for `bpf_loop`.
 - A key has the form `h1:` and the base64 of 32 bytes. A raw WireGuard key is an error.
 - A client has one router.
 - An entry has one of `server` and `bridge`. See [Router bridge](#router-bridge) for the rules of a `bridge` entry.
@@ -353,7 +360,7 @@ A group on the router can have its own listen too. A group with no own listen se
 
 A router bridge is a router entry with a `bridge` target in place of a `server`. It sends its peers straight to a WireGuard endpoint with NAT. It uses no MUP paths, no registration, and no MUP server. The wire format and the server role do not change, because the packets never reach a MUP server. The name router bridge keeps it apart from the MUP bridge role.
 
-A router bridge takes a node ID, like a group. The servers take the first IDs by their index in `client.servers`. The router bridges take the next IDs, in the order of the router entries. The servers and the router bridges together are at most 8. The router listener mask holds the node ID, and `router_keys` holds the key of the entry. So the router picks a router bridge with the same rules as a group.
+A router bridge takes a node ID, like a group. The servers take the first IDs by their index in `client.servers`. The router bridges take the next IDs, in the order of their first router entry. The servers and the router bridges together are at most 8. The router listener mask holds the node ID, and the slots of `router_keys` hold the keys of the entry. So the router picks a router bridge with the same rules as a group.
 
 The constant `MUP_ROUTER_BRIDGE_PORT_BASE` is 61440. A peer with the token T uses the source port 61440 + T toward the target. Tokens run from 1 to 4095, so the ports run from 61441 to 65535, above the default Linux ephemeral range.
 
@@ -390,8 +397,8 @@ A packet that matches none of these conditions follows the normal path.
 Rules of the configuration:
 
 - The target is an IPv4 `IP:PORT`. The address is not 0.0.0.0, and the port is not 0.
-- Two router bridges cannot have the same target.
-- A router bridge needs a key, and no two entries have one key.
+- Entries with the same target form one router bridge, and their keys join. The router bridge counts once toward the limit of 8 nodes.
+- A router bridge needs a `key` or a `keys` list.
 - A client still needs at least one server.
 - For a loopback target, the source address is 127.0.0.1 and the interface is loopback. For any other target, Go reads both from the route to it.
 
@@ -720,7 +727,7 @@ Pinned BPF maps hold all dataplane state. Go writes the configuration and the re
 | `client_config` | array | 1 | Nonce, `-s`, and generation. | Go |
 | `path_groups` | hash | 8 | Server ID, 0 to 7, to mode, path mask, egress path mask, and flags. Flag bit 0 turns on the duplicate filter of the egress repeater mode. The return IP field is not used. | Go |
 | `client_listeners` | hash | 16 | Local IPv4 address, or 0 for any address, and port to the server ID mask of the listener (`node_mask`) and a flag that marks a routed listener. | Go |
-| `router_keys` | array | 8 | Server ID to the BLAKE2s chaining state after the key block of its router key, and a valid flag. | Go |
+| `router_keys` | array | 32 | Slot to the BLAKE2s chaining state after the key block of a router key, a valid flag, and the node ID that owns the key. A node can have several slots. | Go |
 | `router_index_node` | LRU hash | 4096 | WireGuard index to server ID. | Program |
 | `router_bridges` | array | 8 | Node ID to the target IP and port, the source IP, the interface, and a valid flag of a [router bridge](#router-bridge). | Go |
 | `router_bridge_by_target` | hash | 8 | Target IP and port of a router bridge to its node ID. | Go |

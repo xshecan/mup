@@ -314,19 +314,21 @@ type mupRouterBridgeV1 struct {
 }
 
 type mupRouterKeyV1 struct {
-	_       structs.HostLayout
-	H       [8]uint32
-	Valid   uint32
-	Padding uint32
+	_     structs.HostLayout
+	H     [8]uint32
+	Valid uint32
+	Node  uint32
 }
 
 type mupRouterScratch struct {
-	_     structs.HostLayout
-	H     [8]uint32
-	V     [16]uint32
-	M     [16]uint32
-	Words [32]uint32
-	Mac   [4]uint32
+	_        structs.HostLayout
+	H        [8]uint32
+	V        [16]uint32
+	M        [16]uint32
+	Words    [32]uint32
+	Mac      [4]uint32
+	NodeMask uint32
+	Node     int32
 }
 
 type mupSendScratch struct {

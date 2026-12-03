@@ -23,10 +23,10 @@ type ClientSettings struct {
 	// Listeners holds the listen addresses of the client and their nodes. A
 	// full apply removes every other listener.
 	Listeners []ListenerSettings
-	// RouterKeys holds the mac1 key of the WireGuard server of each node
-	// with a router entry, by node ID. A full apply clears the key of every
-	// other node.
-	RouterKeys map[uint8][32]byte
+	// RouterKeys holds the router key slots, by slot index. Each slot has
+	// the mac1 key of one WireGuard server and the node ID of that server. A
+	// node can have several slots. A full apply clears every other slot.
+	RouterKeys []RouterKeySettings
 	// RouterBridges holds the router bridge of each node that sends its
 	// peers straight to a WireGuard target, by node ID. Such a node has no
 	// group. A full apply clears the bridge of every other node.
@@ -36,6 +36,18 @@ type ClientSettings struct {
 // MaxNodes is the number of client nodes, the groups of a client. A node ID
 // is 0 to MaxNodes - 1. It must match MUP_MAX_NODES in bpf/include/mup_abi.h.
 const MaxNodes = 8
+
+// MaxRouterKeys is the number of router key slots of a client. It must match
+// MUP_MAX_ROUTER_KEYS in bpf/include/mup_abi.h.
+const MaxRouterKeys = 32
+
+// RouterKeySettings is one router key slot: the mac1 key of a WireGuard
+// server (see router.Mac1Key), and the node ID of the server. A handshake
+// initiation whose mac1 matches the key goes to the node.
+type RouterKeySettings struct {
+	Node uint8
+	Key  [32]byte
+}
 
 // GroupSettings configures the peers of one node. ID is the node ID, the
 // index of the node in the config. PathMask holds one bit for each path slot
@@ -160,9 +172,12 @@ func encodeClientSettings(settings ClientSettings) (
 	if err := checkListeners(settings.Listeners, nodes, bridges); err != nil {
 		return client, nil, paths, state, err
 	}
-	for node := range settings.RouterKeys {
-		if node >= MaxNodes {
-			return client, nil, paths, state, fmt.Errorf("router key of node %d is outside 0 to %d", node, MaxNodes-1)
+	if len(settings.RouterKeys) > MaxRouterKeys {
+		return client, nil, paths, state, fmt.Errorf("client has %d router keys, and a client takes at most %d", len(settings.RouterKeys), MaxRouterKeys)
+	}
+	for slot, key := range settings.RouterKeys {
+		if key.Node >= MaxNodes {
+			return client, nil, paths, state, fmt.Errorf("router key %d names node %d, which is outside 0 to %d", slot, key.Node, MaxNodes-1)
 		}
 	}
 	if assigned != configured {

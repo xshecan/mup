@@ -70,7 +70,7 @@ func (m *valueMap) Update(_, value interface{}, _ ebpf.MapUpdateFlags) error {
 	return nil
 }
 
-// A full apply writes the router keys of every node and the groups before
+// A full apply writes every router key slot and the groups before
 // the listeners, so a new listener never names a node without its group or
 // key.
 func TestApplyClientSettingsWritesTheListenersAfterTheGroups(t *testing.T) {
@@ -89,7 +89,7 @@ func TestApplyClientSettingsWritesTheListenersAfterTheGroups(t *testing.T) {
 	}
 	settings := testClientSettings()
 	settings.Listeners = []ListenerSettings{{Port: 51820, NodeMask: 0b11, Routed: true}}
-	settings.RouterKeys = map[uint8][32]byte{1: {7}}
+	settings.RouterKeys = []RouterKeySettings{{Node: 1, Key: [32]byte{7}}, {Node: 1, Key: [32]byte{8}}, {Node: 0, Key: [32]byte{9}}}
 	if err := applyClientSettings(maps, settings); err != nil {
 		t.Fatalf("applyClientSettings: %v", err)
 	}
@@ -104,8 +104,16 @@ func TestApplyClientSettingsWritesTheListenersAfterTheGroups(t *testing.T) {
 	if len(order) != 3 || order[0] != "key" || order[1] != "group" || order[2] != "listener" {
 		t.Fatalf("update order = %v, want the keys, the groups, then the listeners", order)
 	}
-	if len(keys.values) != MaxNodes || keys.values[0].Valid != 0 || keys.values[1] != encodeRouterKey([32]byte{7}) {
+	// Each slot gets its key and node, and a full apply clears the other
+	// slots.
+	if len(keys.values) != MaxRouterKeys || keys.values[0] != encodeRouterKey(1, [32]byte{7}) ||
+		keys.values[1] != encodeRouterKey(1, [32]byte{8}) || keys.values[2] != encodeRouterKey(0, [32]byte{9}) {
 		t.Fatalf("router keys = %#v", keys.values)
+	}
+	for slot := uint32(3); slot < MaxRouterKeys; slot++ {
+		if keys.values[slot] != (mupRouterKeyV1{}) {
+			t.Fatalf("router key %d = %#v, want an empty slot", slot, keys.values[slot])
+		}
 	}
 }
 

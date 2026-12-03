@@ -190,3 +190,5 @@ static long (*bpf_check_mtu)(void *ctx, __u32 ifindex, __u32 *mtu_len,
 static void *(*bpf_ringbuf_reserve)(const void *ringbuf, __u64 size,
 				    __u64 flags) = (void *)131;
 static void (*bpf_ringbuf_submit)(void *data, __u64 flags) = (void *)132;
+static long (*bpf_loop)(__u32 nr_loops, void *callback_fn, void *callback_ctx,
+			__u64 flags) = (void *)181;

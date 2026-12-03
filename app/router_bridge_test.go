@@ -84,8 +84,10 @@ func TestBuildPlanGivesRouterBridgesTheNodesAfterTheServers(t *testing.T) {
 	if !slices.Equal(client.Listeners, wantListeners) {
 		t.Fatalf("listeners = %#v, want %#v", client.Listeners, wantListeners)
 	}
-	wantKeys := map[uint8][32]byte{0: routerKey(1), 2: routerKey(2), 3: routerKey(3), 4: routerKey(4)}
-	if !maps.Equal(client.RouterKeys, wantKeys) {
+	wantKeys := []dataplane.RouterKeySettings{
+		{Node: 2, Key: routerKey(2)}, {Node: 0, Key: routerKey(1)}, {Node: 3, Key: routerKey(3)}, {Node: 4, Key: routerKey(4)},
+	}
+	if !slices.Equal(client.RouterKeys, wantKeys) {
 		t.Fatalf("router keys = %v, want %v", client.RouterKeys, wantKeys)
 	}
 	host := netip.MustParseAddr("192.0.2.10")
@@ -170,7 +172,7 @@ func TestStatusAndPeersNameTheRouterBridges(t *testing.T) {
 	if len(bridges) != 3 {
 		t.Fatalf("router bridges = %#v, want 3", bridges)
 	}
-	if b := bridges[0]; b.Name != "bridge 127.0.0.1:51830" || b.Target != "127.0.0.1:51830" || b.Source != "127.0.0.1" || b.Peers != 2 {
+	if b := bridges[0]; b.Name != "bridge 127.0.0.1:51830" || b.Target != "127.0.0.1:51830" || b.Source != "127.0.0.1" || b.RouterKeys != 1 || b.Peers != 2 {
 		t.Fatalf("local bridge = %#v", b)
 	}
 	if b := bridges[1]; b.Name != "bridge 198.51.100.9:51820" || b.Source != "192.0.2.10" || b.Peers != 1 {

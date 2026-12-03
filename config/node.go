@@ -16,6 +16,10 @@ import (
 // number of groups of the client dataplane, where a group is a node.
 const MaxNodes = 8
 
+// MaxRouterKeys is the number of router keys of a client, over all router
+// entries. It mirrors the number of key slots of the client dataplane.
+const MaxRouterKeys = 32
+
 // serverName is the form of the name of a server entry.
 var serverName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}$`)
 
@@ -131,55 +135,86 @@ type Router struct {
 	Servers []RouterEntry `yaml:"servers"`
 }
 
-// Entry returns the router entry of a server.
-func (r *Router) Entry(server string) (RouterEntry, bool) {
-	if r == nil {
-		return RouterEntry{}, false
+// ServerKeys returns the router keys of a server, in the order of its
+// entries. A server can have several entries, each with one key. A server
+// without an entry has no keys.
+func (r *Router) ServerKeys(server string) []RouterKey {
+	if r == nil || server == "" {
+		return nil
 	}
+	var keys []RouterKey
 	for _, entry := range r.Servers {
-		if entry.Server != "" && entry.Server == server {
-			return entry, true
+		if !entry.IsBridge() && entry.Server == server {
+			keys = append(keys, entry.AllKeys()...)
 		}
 	}
-	return RouterEntry{}, false
+	return keys
 }
 
-// Bridges returns the router bridge entries, in their order.
-func (r *Router) Bridges() []RouterEntry {
+// bridgeTargets returns the targets of the router bridges, each once, in the
+// order of their first entry. The entries with one target form one router
+// bridge.
+func (r *Router) bridgeTargets() []netip.AddrPort {
 	if r == nil {
 		return nil
 	}
-	var bridges []RouterEntry
+	var targets []netip.AddrPort
 	for _, entry := range r.Servers {
-		if entry.IsBridge() {
-			bridges = append(bridges, entry)
+		if entry.IsBridge() && !slices.Contains(targets, entry.Bridge) {
+			targets = append(targets, entry.Bridge)
 		}
 	}
-	return bridges
+	return targets
 }
 
-// RouterEntry gives a server, or a router bridge, the mac1 key of its
-// WireGuard server. An entry has exactly one of Server and Bridge. A router
-// bridge sends its peers straight to the WireGuard endpoint Bridge, without
-// MUP paths or a MUP server, and the client does the NAT.
+// bridgeKeys returns the router keys of the router bridge to target, in the
+// order of its entries.
+func (r *Router) bridgeKeys(target netip.AddrPort) []RouterKey {
+	var keys []RouterKey
+	for _, entry := range r.Servers {
+		if entry.IsBridge() && entry.Bridge == target {
+			keys = append(keys, entry.AllKeys()...)
+		}
+	}
+	return keys
+}
+
+// RouterEntry gives a server, or a router bridge, the mac1 keys of its
+// WireGuard servers. An entry has exactly one of Server and Bridge, and
+// exactly one of Key and Keys. A router bridge sends its peers straight to
+// the WireGuard endpoint Bridge, without MUP paths or a MUP server, and the
+// client does the NAT. Several entries can name one server or one target.
+// Then the keys of all of them belong to that server or router bridge.
 type RouterEntry struct {
 	Server string         `yaml:"server"`
 	Bridge netip.AddrPort `yaml:"bridge"`
 	Key    RouterKey      `yaml:"key"`
+	Keys   []RouterKey    `yaml:"keys,omitempty"`
+}
+
+// AllKeys returns the keys of the entry: Key, or else the keys of Keys.
+func (e RouterEntry) AllKeys() []RouterKey {
+	if !e.Key.IsZero() {
+		return []RouterKey{e.Key}
+	}
+	return e.Keys
 }
 
 // UnmarshalYAML reads a router entry, and the target of a router bridge as
 // IPv4:PORT.
 func (e *RouterEntry) UnmarshalYAML(unmarshal func(any) error) error {
 	var raw struct {
-		Server string    `yaml:"server"`
-		Bridge string    `yaml:"bridge"`
-		Key    RouterKey `yaml:"key"`
+		Server string      `yaml:"server"`
+		Bridge string      `yaml:"bridge"`
+		Key    RouterKey   `yaml:"key"`
+		Keys   []RouterKey `yaml:"keys"`
 	}
 	if err := unmarshal(&raw); err != nil {
 		return err
 	}
-	*e = RouterEntry{Server: raw.Server, Key: raw.Key}
+	// An empty list stays an empty list, so the validation can tell it from
+	// no list.
+	*e = RouterEntry{Server: raw.Server, Key: raw.Key, Keys: raw.Keys}
 	if raw.Bridge == "" {
 		return nil
 	}
@@ -210,11 +245,12 @@ func RouterBridgeName(target netip.AddrPort) string {
 	return "bridge " + target.String()
 }
 
-// RouterBridge is a router bridge of a client with its node ID.
+// RouterBridge is a router bridge of a client with its node ID and the keys
+// of its entries.
 type RouterBridge struct {
 	Node   int
 	Target netip.AddrPort
-	Key    RouterKey
+	Keys   []RouterKey
 }
 
 // Name returns the display name of the router bridge.
@@ -223,15 +259,49 @@ func (b RouterBridge) Name() string {
 }
 
 // RouterBridges returns the router bridges of the client with their node IDs.
-// The servers take the first IDs, by their index, and the router bridges take
-// the next IDs, in the order of the router entries.
+// The servers take the first IDs, by their index. The router bridges take
+// the next IDs, in the order of their first router entry.
 func (c Client) RouterBridges(router *Router) []RouterBridge {
-	entries := router.Bridges()
-	bridges := make([]RouterBridge, 0, len(entries))
-	for index, entry := range entries {
-		bridges = append(bridges, RouterBridge{Node: len(c.Groups) + index, Target: entry.Bridge, Key: entry.Key})
+	targets := router.bridgeTargets()
+	bridges := make([]RouterBridge, 0, len(targets))
+	for index, target := range targets {
+		bridges = append(bridges, RouterBridge{Node: len(c.Groups) + index, Target: target, Keys: router.bridgeKeys(target)})
 	}
 	return bridges
+}
+
+// RouterSlot is one router key of a client and the node ID of its server or
+// router bridge.
+type RouterSlot struct {
+	Node int
+	Key  RouterKey
+}
+
+// RouterSlots returns the router keys of a valid client, in the order of the
+// router entries and of the keys of each entry. Each key has the node ID of
+// its server or its router bridge.
+func (c Client) RouterSlots(router *Router) []RouterSlot {
+	if router == nil {
+		return nil
+	}
+	nodes := make(map[string]int, len(c.Groups))
+	for index, group := range c.Groups {
+		nodes[group.Name] = index
+	}
+	for _, bridge := range c.RouterBridges(router) {
+		nodes[bridge.Name()] = bridge.Node
+	}
+	slots := make([]RouterSlot, 0, len(router.Servers))
+	for _, entry := range router.Servers {
+		node, ok := nodes[entry.Name()]
+		if !ok {
+			continue
+		}
+		for _, key := range entry.AllKeys() {
+			slots = append(slots, RouterSlot{Node: node, Key: key})
+		}
+	}
+	return slots
 }
 
 // routerKeyPrefix marks the version of the hashed key form.
@@ -323,7 +393,7 @@ func (c Client) Listeners(router *Router) []Listener {
 	if router != nil {
 		routed := Listener{Listen: router.Listen.normal(), Routed: true}
 		for index, group := range c.Groups {
-			if _, ok := router.Entry(group.Name); ok {
+			if len(router.ServerKeys(group.Name)) > 0 {
 				routed.Servers = append(routed.Servers, index)
 			}
 		}
@@ -346,7 +416,7 @@ func (c Client) validateServers(router *Router) error {
 	if len(c.Groups) > MaxNodes {
 		return fmt.Errorf("client has %d servers, and a client takes at most %d", len(c.Groups), MaxNodes)
 	}
-	if bridges := len(router.Bridges()); len(c.Groups)+bridges > MaxNodes {
+	if bridges := len(router.bridgeTargets()); len(c.Groups)+bridges > MaxNodes {
 		return fmt.Errorf("client has %d servers and %d router bridges, and a client takes at most %d in all", len(c.Groups), bridges, MaxNodes)
 	}
 	names := make(map[string]bool, len(c.Groups))
@@ -373,7 +443,7 @@ func (c Client) validateServers(router *Router) error {
 
 	for index, group := range c.Groups {
 		if !group.Listen.IsSet() {
-			if _, ok := router.Entry(group.Name); !ok {
+			if len(router.ServerKeys(group.Name)) == 0 {
 				return fmt.Errorf("server %s needs a listen, or a router entry, or both", group.Name)
 			}
 			continue
@@ -420,8 +490,8 @@ func (r Router) validate(names map[string]bool) error {
 	if len(r.Servers) == 0 {
 		return errors.New("router needs at least one server")
 	}
-	keyed := make(map[string]bool, len(r.Servers))
-	targets := make(map[netip.AddrPort]bool, len(r.Servers))
+	// Entries with one server name, or with one router bridge target, form
+	// one node with several keys.
 	keys := make(map[RouterKey]RouterEntry, len(r.Servers))
 	for index, entry := range r.Servers {
 		switch {
@@ -431,31 +501,39 @@ func (r Router) validate(names map[string]bool) error {
 			if err := validateRouterBridge(entry.Bridge); err != nil {
 				return fmt.Errorf("router entry %d: %w", index+1, err)
 			}
-			if targets[entry.Bridge] {
-				return fmt.Errorf("router has two router bridges to %s", entry.Bridge)
-			}
-			targets[entry.Bridge] = true
 		case entry.Server != "":
 			if !names[entry.Server] {
 				return fmt.Errorf("router entry %d: the server %q does not exist", index+1, entry.Server)
 			}
-			if keyed[entry.Server] {
-				return fmt.Errorf("router has two entries for the server %s", entry.Server)
-			}
-			keyed[entry.Server] = true
 		default:
 			return fmt.Errorf("router entry %d needs a server or a bridge", index+1)
 		}
-		if entry.Key.IsZero() {
+		switch {
+		case !entry.Key.IsZero() && entry.Keys != nil:
+			return fmt.Errorf("router entry of %s has key and keys, and an entry has one of them", entryLabel(entry))
+		case entry.Keys != nil && len(entry.Keys) == 0:
+			return fmt.Errorf("router entry of %s has an empty keys list", entryLabel(entry))
+		case entry.Key.IsZero() && entry.Keys == nil:
 			return fmt.Errorf("router entry of %s needs a key", entryLabel(entry))
 		}
-		if other, exists := keys[entry.Key]; exists {
-			if !other.IsBridge() && !entry.IsBridge() {
-				return fmt.Errorf("router entries of the servers %s and %s have the same key", other.Server, entry.Server)
+		for _, key := range entry.AllKeys() {
+			if key.IsZero() {
+				return fmt.Errorf("router entry of %s needs a key", entryLabel(entry))
 			}
-			return fmt.Errorf("router entries of %s and %s have the same key", entryLabel(other), entryLabel(entry))
+			if other, exists := keys[key]; exists {
+				switch {
+				case other.Name() == entry.Name():
+					return fmt.Errorf("router has the same key twice for %s", entryLabel(entry))
+				case !other.IsBridge() && !entry.IsBridge():
+					return fmt.Errorf("router entries of the servers %s and %s have the same key", other.Server, entry.Server)
+				}
+				return fmt.Errorf("router entries of %s and %s have the same key", entryLabel(other), entryLabel(entry))
+			}
+			keys[key] = entry
 		}
-		keys[entry.Key] = entry
+	}
+	if len(keys) > MaxRouterKeys {
+		return fmt.Errorf("router has %d keys, and a router takes at most %d", len(keys), MaxRouterKeys)
 	}
 	return nil
 }

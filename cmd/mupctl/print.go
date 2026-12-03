@@ -191,22 +191,31 @@ func printGroups(w io.Writer, groups []api.Group) {
 // peers straight to a WireGuard target.
 func printRouterBridges(w io.Writer, bridges []api.RouterBridge) {
 	table := newTable(w)
-	row(table, "NAME", "TARGET", "SOURCE", "PEERS")
+	row(table, "NAME", "TARGET", "SOURCE", "KEYS", "PEERS")
 	for _, bridge := range bridges {
-		row(table, bridge.Name, bridge.Target, orDash(bridge.Source), strconv.Itoa(bridge.Peers))
+		keys := "-"
+		if bridge.RouterKeys > 0 {
+			keys = strconv.Itoa(bridge.RouterKeys)
+		}
+		row(table, bridge.Name, bridge.Target, orDash(bridge.Source), keys, strconv.Itoa(bridge.Peers))
 	}
 	_ = table.Flush()
 }
 
 // listenText shows where the peers of a group arrive: its own listen
-// address, "router" for the router listener, or both.
+// address, "router" for the router listener, or both. A server with several
+// router keys shows their count, as in "router (3 keys)".
 func listenText(group api.Group) string {
 	var parts []string
 	if group.Listen != "" {
 		parts = append(parts, group.Listen)
 	}
 	if group.Router {
-		parts = append(parts, "router")
+		router := "router"
+		if group.RouterKeys > 1 {
+			router += " (" + strconv.Itoa(group.RouterKeys) + " keys)"
+		}
+		parts = append(parts, router)
 	}
 	return orDash(strings.Join(parts, ", "))
 }

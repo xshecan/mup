@@ -75,18 +75,21 @@ type ClientStatus struct {
 
 // RouterBridge is one router bridge of a client. Name is its display name,
 // "bridge IP:PORT". Target is the WireGuard endpoint, and Source the address
-// that the client sends from toward it. Peers counts the peers of the bridge.
+// that the client sends from toward it. RouterKeys counts the router entries
+// of the bridge, each with one key. Peers counts the peers of the bridge.
 type RouterBridge struct {
-	Name   string `json:"name"`
-	Target string `json:"target"`
-	Source string `json:"source"`
-	Peers  int    `json:"peers"`
+	Name       string `json:"name"`
+	Target     string `json:"target"`
+	Source     string `json:"source"`
+	RouterKeys int    `json:"router_keys,omitempty"`
+	Peers      int    `json:"peers"`
 }
 
 // Group is one server entry of a client: the set of paths for the peers of one
 // WireGuard target. Server is its name. Listen is its own listen address, as in
 // the configuration, and empty when it has none. Router reports a router
-// entry, so its peers can also reach it on the router listener. WirePort is
+// entry, so its peers can also reach it on the router listener. RouterKeys
+// counts the router entries of the server, each with one key. WirePort is
 // the listen port that it sends in its frames, by which the mup servers know
 // it. A group with separate egress paths also has EgressMode and its egress
 // path counts.
@@ -94,6 +97,7 @@ type Group struct {
 	Server             string `json:"server"`
 	Listen             string `json:"listen,omitempty"`
 	Router             bool   `json:"router,omitempty"`
+	RouterKeys         int    `json:"router_keys,omitempty"`
 	WirePort           uint16 `json:"wire_port"`
 	Mode               string `json:"mode"`
 	Paths              int    `json:"paths"`

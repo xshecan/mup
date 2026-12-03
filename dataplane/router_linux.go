@@ -37,26 +37,27 @@ func (r *Runtime) DeleteListener(ip netip.Addr, port uint16) error {
 	return nil
 }
 
-// SetRouterKey writes the router key of a node. key is the mac1 key of the
-// WireGuard server of the node (see router.Mac1Key).
-func (r *Runtime) SetRouterKey(node uint8, key [32]byte) error {
+// SetRouterKey writes one router key slot. key is the mac1 key of a
+// WireGuard server (see router.Mac1Key), and node the node ID of the server.
+// A node can have keys in several slots.
+func (r *Runtime) SetRouterKey(slot, node uint8, key [32]byte) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
 		return errors.New("set router key: MUP dataplane is closed")
 	}
-	return applyRouterKey(r.objects.RouterKeys, node, key)
+	return applyRouterKey(r.objects.RouterKeys, slot, node, key)
 }
 
-// ClearRouterKey removes the router key of a node, so a routed listener
-// sends no handshake initiation to it.
-func (r *Runtime) ClearRouterKey(node uint8) error {
+// ClearRouterKey empties one router key slot, so a routed listener sends no
+// handshake initiation by its key.
+func (r *Runtime) ClearRouterKey(slot uint8) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
 		return errors.New("clear router key: MUP dataplane is closed")
 	}
-	return clearRouterKey(r.objects.RouterKeys, node)
+	return clearRouterKey(r.objects.RouterKeys, slot)
 }
 
 // SetRouterBridge writes the router bridge of a node, which sends the peers

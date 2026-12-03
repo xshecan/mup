@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -36,21 +37,21 @@ router:
 	local := netip.MustParseAddrPort("127.0.0.1:51830")
 	remote := netip.MustParseAddrPort("198.51.100.9:51820")
 	router := app.Router
-	if want := []RouterEntry{{Bridge: local, Key: testKey(1)}, {Server: "alpha", Key: testKey(2)}, {Bridge: remote, Key: testKey(3)}}; !slices.Equal(router.Servers, want) {
+	if want := []RouterEntry{{Bridge: local, Key: testKey(1)}, {Server: "alpha", Key: testKey(2)}, {Bridge: remote, Key: testKey(3)}}; !reflect.DeepEqual(router.Servers, want) {
 		t.Fatalf("router entries = %#v", router.Servers)
 	}
-	if entry, ok := router.Entry("alpha"); !ok || entry.Key != testKey(2) {
-		t.Fatalf("Entry(alpha) = %v, %v", entry, ok)
+	if keys := router.ServerKeys("alpha"); !slices.Equal(keys, []RouterKey{testKey(2)}) {
+		t.Fatalf("ServerKeys(alpha) = %v", keys)
 	}
-	if _, ok := router.Entry(""); ok {
-		t.Fatal("Entry of an empty name found a router bridge")
+	if keys := router.ServerKeys(""); keys != nil {
+		t.Fatalf("ServerKeys of an empty name = %v, want none", keys)
 	}
 	if name := router.Servers[0].Name(); name != "bridge 127.0.0.1:51830" {
 		t.Fatalf("name = %q", name)
 	}
 	// The bridges take the node IDs after the servers, in their order.
-	want := []RouterBridge{{Node: 2, Target: local, Key: testKey(1)}, {Node: 3, Target: remote, Key: testKey(3)}}
-	if got := app.Client.RouterBridges(router); !slices.Equal(got, want) {
+	want := []RouterBridge{{Node: 2, Target: local, Keys: []RouterKey{testKey(1)}}, {Node: 3, Target: remote, Keys: []RouterKey{testKey(3)}}}
+	if got := app.Client.RouterBridges(router); !reflect.DeepEqual(got, want) {
 		t.Fatalf("router bridges = %#v, want %#v", got, want)
 	}
 	listeners := app.Client.Listeners(router)
@@ -82,12 +83,14 @@ func TestRouterBridgeErrors(t *testing.T) {
 		groups []Group
 		router *Router
 	}{
-		"only a bridge on the router":    {[]Group{listened}, routerWith(bridge("127.0.0.1:51830", 1))},
-		"a server and a bridge":          {[]Group{alpha}, routerWith(RouterEntry{Server: "alpha", Key: testKey(1)}, bridge("127.0.0.1:51830", 2))},
-		"two bridges on one IP":          {[]Group{listened}, routerWith(bridge("127.0.0.1:51830", 1), bridge("127.0.0.1:51831", 2))},
-		"a bridge to the router listen":  {[]Group{listened}, routerWith(bridge("127.0.0.1:51820", 1))},
-		"seven servers and one bridge":   {seven, routerWith(bridge("127.0.0.1:51830", 1))},
-		"a bridge to another local port": {[]Group{listened}, routerWith(bridge("192.0.2.10:51821", 1))},
+		"only a bridge on the router":                {[]Group{listened}, routerWith(bridge("127.0.0.1:51830", 1))},
+		"a server and a bridge":                      {[]Group{alpha}, routerWith(RouterEntry{Server: "alpha", Key: testKey(1)}, bridge("127.0.0.1:51830", 2))},
+		"two bridges on one IP":                      {[]Group{listened}, routerWith(bridge("127.0.0.1:51830", 1), bridge("127.0.0.1:51831", 2))},
+		"a bridge to the router listen":              {[]Group{listened}, routerWith(bridge("127.0.0.1:51820", 1))},
+		"seven servers and one bridge":               {seven, routerWith(bridge("127.0.0.1:51830", 1))},
+		"a bridge to another local port":             {[]Group{listened}, routerWith(bridge("192.0.2.10:51821", 1))},
+		"two entries for one target":                 {[]Group{listened}, routerWith(bridge("127.0.0.1:51830", 1), bridge("127.0.0.1:51830", 2))},
+		"seven servers and one bridge with two keys": {seven, routerWith(bridge("127.0.0.1:51830", 1), bridge("127.0.0.1:51830", 2))},
 	}
 	for name, test := range good {
 		t.Run(name, func(t *testing.T) {
@@ -105,8 +108,8 @@ func TestRouterBridgeErrors(t *testing.T) {
 		"server and bridge": {[]Group{alpha}, routerWith(RouterEntry{Server: "alpha", Bridge: netip.MustParseAddrPort("127.0.0.1:51830"), Key: testKey(1)}),
 			"router entry 1 has a server and a bridge, and an entry has one of them"},
 		"neither": {[]Group{listened}, routerWith(RouterEntry{Key: testKey(1)}), "router entry 1 needs a server or a bridge"},
-		"same target": {[]Group{listened}, routerWith(bridge("127.0.0.1:51830", 1), bridge("127.0.0.1:51830", 2)),
-			"router has two router bridges to 127.0.0.1:51830"},
+		"same key twice for a bridge": {[]Group{listened}, routerWith(bridge("127.0.0.1:51830", 1), bridge("127.0.0.1:51830", 1)),
+			"router has the same key twice for the router bridge 127.0.0.1:51830"},
 		"same key as a server": {[]Group{alpha}, routerWith(RouterEntry{Server: "alpha", Key: testKey(1)}, bridge("127.0.0.1:51830", 1)),
 			"router entries of server alpha and the router bridge 127.0.0.1:51830 have the same key"},
 		"same key on two bridges": {[]Group{listened}, routerWith(bridge("127.0.0.1:51830", 1), bridge("127.0.0.1:51831", 1)),

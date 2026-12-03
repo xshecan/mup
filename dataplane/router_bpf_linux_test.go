@@ -36,7 +36,8 @@ func putTestListener(t *testing.T, collection *ebpf.Collection, port uint16, nod
 }
 
 // routerClientCollection loads a client with two nodes on listener 51820:
-// node 0 with the router key of routerKeyA and node 1 with routerKeyB. Node N
+// router key slot 0 has routerKeyA for node 0, and slot 1 has routerKeyB for
+// node 1. Node N
 // has one UDP path on slot N to routerServers[N] at port 9000 + N. Tokens 1
 // to 200 are free.
 func routerClientCollection(t *testing.T, routed bool) *ebpf.Collection {
@@ -52,8 +53,8 @@ func routerClientCollection(t *testing.T, routed bool) *ebpf.Collection {
 		})
 	}
 	putMapEntry(t, collection, "path_state", uint32(0), mupPathStateV1{HealthyMask: 0b11})
-	putMapEntry(t, collection, "router_keys", uint32(0), encodeRouterKey(routerKeyA))
-	putMapEntry(t, collection, "router_keys", uint32(1), encodeRouterKey(routerKeyB))
+	putMapEntry(t, collection, "router_keys", uint32(0), encodeRouterKey(0, routerKeyA))
+	putMapEntry(t, collection, "router_keys", uint32(1), encodeRouterKey(1, routerKeyB))
 	listener := ListenerSettings{Port: 51820, NodeMask: 0b11, Routed: true}
 	if !routed {
 		listener = ListenerSettings{Port: 51820, NodeMask: 0b10}
@@ -194,7 +195,7 @@ func TestRouterDropsAnInitiationOfNoNode(t *testing.T) {
 	random := rand.New(rand.NewPCG(5, 6))
 
 	assertDrop(t, collection, 40000, initiation(random, router.Mac1Key([32]byte{0xc})), protocol.DropRouterNoMatch)
-	// A node without a router key matches nothing, even with its own mac1.
+	// An empty slot matches nothing, even with the mac1 of its old key.
 	putMapEntry(t, collection, "router_keys", uint32(1), mupRouterKeyV1{})
 	assertDrop(t, collection, 40000, initiation(random, routerKeyB), protocol.DropRouterNoMatch)
 	if count, err := countEntries[mupPeerEndpointKeyV1, mupPeerTokenValueV1](collection.Maps["client_peer_by_endpoint"], "routes"); err != nil || count != 0 {
@@ -285,7 +286,7 @@ func TestRouterMac1MatchesTheGoMac1(t *testing.T) {
 		for index := range mac1Key {
 			mac1Key[index] = byte(random.Uint32())
 		}
-		putMapEntry(t, collection, "router_keys", uint32(0), encodeRouterKey(mac1Key))
+		putMapEntry(t, collection, "router_keys", uint32(0), encodeRouterKey(0, mac1Key))
 		message := initiation(random, mac1Key)
 		port := uint16(41000 + round)
 		result, output := sendPeer(t, collection, port, message)

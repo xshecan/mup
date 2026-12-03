@@ -82,11 +82,20 @@ func listenerName(ip netip.Addr, port uint16) string {
 	return netip.AddrPortFrom(ip, port).String()
 }
 
-// encodeRouterKey encodes the router key of a node from the mac1 key of its
-// WireGuard server: the BLAKE2s state after the key block, so the program
-// compresses only the blocks of the initiation.
-func encodeRouterKey(key [32]byte) mupRouterKeyV1 {
-	return mupRouterKeyV1{H: router.Mac1State(key), Valid: 1}
+// encodeRouterKey encodes a router key slot from the mac1 key of a WireGuard
+// server and the node ID of the server. The slot holds the BLAKE2s state
+// after the key block, so the program compresses only the blocks of the
+// initiation.
+func encodeRouterKey(node uint8, key [32]byte) mupRouterKeyV1 {
+	return mupRouterKeyV1{H: router.Mac1State(key), Valid: 1, Node: uint32(node)}
+}
+
+// checkRouterKeySlot checks the index of a router key slot.
+func checkRouterKeySlot(slot uint8) error {
+	if slot >= MaxRouterKeys {
+		return fmt.Errorf("router key %d is outside 0 to %d", slot, MaxRouterKeys-1)
+	}
+	return nil
 }
 
 func checkNode(node uint8) error {
