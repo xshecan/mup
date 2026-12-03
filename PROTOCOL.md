@@ -332,6 +332,8 @@ The program looks up the listener of the packet. If the listener is not routed, 
 
 A handshake initiation also moves an existing endpoint record to the group of its mac1, so a peer can start a session with another target from the same address.
 
+The endpoint record in `client_peer_by_endpoint` also keeps the byte `key`. It is the slot of the key that matched the last handshake initiation, plus one. A value of 0 means that the router matched no key for the endpoint. Other packets do not change it. `mupctl peers` shows the name of the key of that slot. Go shows no name when the slot belongs to another node, for example after a change of the router keys.
+
 ### Index learning
 
 A peer that roams sends transport packets from a new address, with no new handshake. The router learns the group from the receiver index. The server answers each handshake initiation with a handshake response (type 2). The response has the sender index of the target at bytes 4 to 7. The peer copies this number into the receiver index of each later transport packet.
@@ -350,6 +352,7 @@ A group on the router can have its own listen too. A group with no own listen se
 - The own listen addresses of the groups are unique, and none overlaps the router listen. The same port on any address and on one address overlap.
 - Each router entry names an existing group. A group can have several entries, and their keys join into one node.
 - An entry has `key` or `keys`, not both. A `keys` list cannot be empty.
+- A key can have a name, with the form of a group name. An entry with `key` takes `name`. An item of `keys` is a key, or a mapping with `name` and `key`.
 - No two keys are the same, in one entry or in two. A client has at most 32 router keys over all entries, and this is the number of slots of `router_keys`.
 - A client needs Linux 5.17 or later for `bpf_loop`.
 - A key has the form `h1:` and the base64 of 32 bytes. A raw WireGuard key is an error.

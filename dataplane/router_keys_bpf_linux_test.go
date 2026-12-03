@@ -80,3 +80,61 @@ func TestRouterMatchesAKeyInTheLastSlot(t *testing.T) {
 	assertNode(t, collection, 42201, result, output, 0)
 	assertDrop(t, collection, 42202, initiation(random, routerKeyA), protocol.DropRouterNoMatch)
 }
+
+// endpointKey returns the router key slot plus one of the endpoint record of
+// a peer on the listener 51820 of routerAdvertised.
+func endpointKey(t *testing.T, collection *ebpf.Collection, port uint16) uint8 {
+	t.Helper()
+	endpoint := mupPeerEndpointKeyV1{
+		SourceIp: mustTestWord(t, routerPeer), LocalIp: mustTestWord(t, routerAdvertised),
+		SourcePort: port, ListenPort: 51820,
+	}
+	var forward mupPeerTokenValueV1
+	if err := collection.Maps["client_peer_by_endpoint"].Lookup(endpoint, &forward); err != nil {
+		t.Fatalf("look up the endpoint record of port %d: %v", port, err)
+	}
+	return forward.Key
+}
+
+// The endpoint record keeps the slot plus one of the key that matched the
+// last initiation. A transport packet keeps the key, and a new initiation
+// with another key changes it.
+func TestRouterRecordsTheKeyOfTheLastInitiation(t *testing.T) {
+	collection := routerClientCollection(t, true)
+	defer collection.Close()
+	random := rand.New(rand.NewPCG(27, 28))
+	keyA2 := router.Mac1Key([32]byte{0xa2})
+	putRouterKey(t, collection, 5, 0, keyA2)
+
+	for _, step := range []struct {
+		payload []byte
+		node    uint8
+		key     uint8
+	}{
+		{initiation(random, keyA2), 0, 6},
+		{transport(77), 0, 6},
+		{initiation(random, routerKeyA), 0, 1},
+		{initiation(random, routerKeyB), 1, 2},
+		{transport(78), 1, 2},
+	} {
+		result, output := sendPeer(t, collection, 42300, step.payload)
+		assertNode(t, collection, 42300, result, output, step.node)
+		if key := endpointKey(t, collection, 42300); key != step.key {
+			t.Fatalf("endpoint key = %d, want %d", key, step.key)
+		}
+	}
+}
+
+// A peer of a router bridge also keeps the key of its initiation.
+func TestRouterBridgeRecordsTheKeyOfTheInitiation(t *testing.T) {
+	collection := routerBridgeCollection(t, bridgeTarget, routerAdvertised)
+	defer collection.Close()
+	random := rand.New(rand.NewPCG(29, 30))
+
+	message := initiation(random, routerKeyC)
+	result, output := sendPeer(t, collection, 42400, message)
+	assertBridged(t, collection, 42400, result, output, message)
+	if key := endpointKey(t, collection, 42400); key != 3 {
+		t.Fatalf("endpoint key = %d, want 3 for slot 2", key)
+	}
+}

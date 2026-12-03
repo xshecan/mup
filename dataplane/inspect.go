@@ -8,12 +8,14 @@ import (
 )
 
 // ClientRoute is one WireGuard peer of a client. Node is the node ID of the
-// peer, the group that its packets use.
+// peer, the group that its packets use. Key is the router key slot plus one
+// that matched the last handshake initiation of the peer, or 0.
 type ClientRoute struct {
 	Token   uint32
 	Peer    netip.AddrPort
 	Local   netip.AddrPort
 	Node    uint8
+	Key     uint8
 	Ifindex int
 	Idle    time.Duration
 }
@@ -93,6 +95,7 @@ func decodeClientKey(key mupClientKeyV1) ClientKey {
 func decodeClientRoute(endpoint mupPeerEndpointKeyV1, route mupPeerTokenValueV1, reverse mupPeerEndpointValueV1, hasReverse bool, nowNS uint64) ClientRoute {
 	decoded := ClientRoute{
 		Node:  route.Node,
+		Key:   route.Key,
 		Token: route.PeerToken,
 		Peer:  netip.AddrPortFrom(ipv4FromWord(endpoint.SourceIp), endpoint.SourcePort),
 		Local: netip.AddrPortFrom(ipv4FromWord(endpoint.LocalIp), endpoint.ListenPort),

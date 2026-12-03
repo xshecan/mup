@@ -296,8 +296,8 @@ func TestLogsOverTheControlPort(t *testing.T) {
 	if code != 0 || stdout != "line 4\nline 5\n" {
 		t.Fatalf("logs --tail 2 = %d, %q, %q", code, stdout, stderr)
 	}
-	if code, _, stderr := runWithEnvironment(t, env, "--context", "alpha", "status", "-f"); code != 2 || !strings.Contains(stderr, "only with logs") {
-		t.Fatalf("status -f = %d, %q", code, stderr)
+	if code, _, stderr := runWithEnvironment(t, env, "--context", "alpha", "status", "--tail", "2"); code != 2 || !strings.Contains(stderr, "only with logs") {
+		t.Fatalf("status --tail 2 = %d, %q", code, stderr)
 	}
 }
 

@@ -571,11 +571,16 @@ struct peer_endpoint_key_v1 {
 	__be16 listen_port;
 };
 
-/* node is the node ID of the endpoint, the key of its group in path_groups. */
+/*
+ * node is the node ID of the endpoint, the key of its group in path_groups.
+ * key is the router key slot plus one of the last handshake initiation that
+ * the router matched for the endpoint, or 0 when the router matched none.
+ */
 struct peer_token_value_v1 {
 	__be32 peer_token;
 	__u8 node;
-	__u8 padding[3];
+	__u8 key;
+	__u8 padding[2];
 	__u64 last_seen_ns;
 };
 

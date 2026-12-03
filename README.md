@@ -155,7 +155,8 @@ server:
 | `router.listen` | None | The address that the groups of the router share, as `PORT` or `IPV4:PORT`. See [Servers and the router](#servers-and-the-router). |
 | `router.servers[].server` | None | The name of a group on the router. |
 | `router.servers[].key` | None | The router key of the WireGuard server of that group, in the form `h1:BASE64`. Run `mupctl hash-key PUBLIC_KEY` to get it. Use `key` or `keys`, not both. |
-| `router.servers[].keys` | None | A list of router keys, in the form `h1:BASE64`, for a group with more than one WireGuard server. The list cannot be empty. |
+| `router.servers[].keys` | None | A list of router keys for a group with more than one WireGuard server. An item is `h1:BASE64`, or a mapping with `name` and `key`. The list cannot be empty. |
+| `router.servers[].name` | None | Optional. The name of the `key` of the entry. `mupctl peers` shows it in the KEY column. An entry with `keys` names each key in its list. See [Key names](#key-names). |
 | `client.servers[].mode` | `--mode` | Optional. The path mode of the group. The default is `failover`. |
 | `client.servers[].tolerance` | `--tolerance` | Optional. The loss tolerance of the group, as a percent from 0.1 to 100, for example `5%`. A path above the tolerance is degraded. The default is none. See [Loss tolerance and latency choice](#loss-tolerance-and-latency-choice). |
 | `client.servers[].prefer` | `--prefer` | Optional. `latency` makes the failover mode pick the path with the lowest RTT. The values are `latency` and `order`. The default is `order`, which keeps the existing choice. In another mode, `latency` is rejected. |
@@ -572,6 +573,38 @@ router:
 
 A handshake that matches any of the three keys of `alpha` goes to `alpha`. A handshake that matches the key of `beta` goes to `beta`. The client needs Linux 5.17 or later for this, because the router walks the keys with the `bpf_loop` helper.
 
+### Key names
+
+A key can have a name, which shows which WireGuard server a peer uses. An entry with `key` takes the name in `name`. An item of a `keys` list can be a mapping with `name` and `key`. A key without a name is also correct.
+
+```yaml
+router:
+  listen: 51900
+  servers:
+    - server: alpha
+      keys:
+        - name: first
+          key: h1:BASE64_OF_THE_FIRST_HASH
+        - name: second
+          key: h1:BASE64_OF_THE_SECOND_HASH
+        - h1:BASE64_OF_THE_THIRD_HASH
+    - bridge: 127.0.0.1:51830
+      name: local
+      key: h1:BASE64_OF_THE_FOURTH_HASH
+```
+
+`mupctl peers` shows the name in the KEY column. The name is the name of the key that matched the last handshake initiation of the peer:
+
+```text
+$ sudo mupctl peers
+TOKEN   SERVER                  KEY      PEER                  LOCAL              INTERFACE   IDLE
+1       alpha                   first    198.51.100.44:41000   192.0.2.10:51900   eth0        2s
+2       alpha                   -        198.51.100.45:39112   192.0.2.10:51900   eth0        14s
+3       bridge 127.0.0.1:51830  local    203.0.113.90:51820    192.0.2.10:51900   eth0        1m35s
+```
+
+A name has the form of a server name: 1 to 31 lowercase letters, digits, or hyphens, with a letter or a digit first. Two keys can have the same name. An entry with `keys` cannot have `name`, because each key of the list takes its own name. YAML comments cannot give a name, because the configuration loader drops them.
+
 ### How the router works
 
 - A handshake initiation on the router port goes to the group with the matching key. If no key matches, MUP drops the packet and counts the drop reason 27 `ROUTER_NO_MATCH`.
@@ -590,6 +623,7 @@ A handshake that matches any of the three keys of `alpha` goes to `alpha`. A han
 - A router has at most 32 keys in all entries together. The limit of 8 groups and router bridges stays.
 - A group without a `listen` sends the router port in its frames. Two such groups must not use the same MUP server address. A MUP server knows one group for each listen port of a client.
 - Each router entry needs a `key` or a `keys` list, not both. The router needs at least one entry.
+- A key name has the form of a server name. The `name` of an entry works only with `key`.
 
 ### Router bridge
 
@@ -793,11 +827,13 @@ The STATE column joins the health of a path and its use. A healthy path is `acti
 
 ```text
 $ sudo mupctl peers
-TOKEN   SERVER   PEER                  LOCAL              INTERFACE   IDLE
-1       alpha    198.51.100.44:41000   192.0.2.10:51820   eth0        2s
-2       alpha    198.51.100.45:39112   192.0.2.10:51820   eth0        14s
-3       beta     203.0.113.90:51820    192.0.2.10:51821   eth0        1m35s
+TOKEN   SERVER   KEY   PEER                  LOCAL              INTERFACE   IDLE
+1       alpha    -     198.51.100.44:41000   192.0.2.10:51820   eth0        2s
+2       alpha    -     198.51.100.45:39112   192.0.2.10:51820   eth0        14s
+3       beta     -     203.0.113.90:51820    192.0.2.10:51821   eth0        1m35s
 ```
+
+The KEY column shows the name of the router key of the peer. See [Key names](#key-names).
 
 A peer counts as connected until it is idle for 180 seconds. Then its route expires.
 
@@ -805,7 +841,8 @@ These flags work with every command:
 
 - `-o wide` adds columns, for example the priority and missed ACKs of each path.
 - `-o json` prints the raw API response.
-- `-w` shows the output again every second. It works with `status` and the list commands.
+- `-w` asks the daemon again and shows the output every second. It works with `status`, `get`, and the list commands.
+- `-f` follows the new lines of `logs`. With `status`, `get`, and the list commands, `-f` is the same as `-w`.
 
 Each list command also works after `get`, for example `mupctl get paths`, as in earlier versions.
 - `--socket PATH` selects the daemon on a Unix socket. Without it, `mupctl` uses a [context](#control-port), or else `$MUP_SOCKET`, then the one default socket that exists.

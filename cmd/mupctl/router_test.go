@@ -57,13 +57,13 @@ func TestPeersShowTheirServer(t *testing.T) {
 	var out strings.Builder
 	printPeers(&out, []api.Peer{
 		{Token: 1, Server: "alpha", Address: "203.0.113.8:41000", Local: "192.0.2.10:51900"},
-		{Token: 2, Server: "beta", Address: "203.0.113.9:41000", Local: "192.0.2.10:51900"},
+		{Token: 2, Server: "beta", Key: "one", Address: "203.0.113.9:41000", Local: "192.0.2.10:51900"},
 	})
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 3 || strings.Join(strings.Fields(lines[0]), " ") != "TOKEN SERVER PEER LOCAL INTERFACE IDLE" {
+	if len(lines) != 3 || strings.Join(strings.Fields(lines[0]), " ") != "TOKEN SERVER KEY PEER LOCAL INTERFACE IDLE" {
 		t.Fatalf("peers output:\n%s", out.String())
 	}
-	if got := strings.Join(strings.Fields(lines[2]), " "); got != "2 beta 203.0.113.9:41000 192.0.2.10:51900 - 0s" {
+	if got := strings.Join(strings.Fields(lines[2]), " "); got != "2 beta one 203.0.113.9:41000 192.0.2.10:51900 - 0s" {
 		t.Fatalf("row 2 = %q", got)
 	}
 }

@@ -30,11 +30,13 @@ client:
 # each WireGuard peer to the entry whose key matches the mac1 of the peer's
 # handshake. The key is a hash of the public key of the WireGuard server, not
 # the key itself. Run mupctl hash-key PUBLIC_KEY to get it. An entry without a
-# listen of its own sends the router port to its servers.
+# listen of its own sends the router port to its servers. The optional name of
+# a key shows in the KEY column of mupctl peers.
 # router:
 #   listen: 51900
 #   servers:
 #     - server: alpha
+#       name: first
 #       key: h1:BASE64_OF_THE_HASH
 #     - server: beta
 #       key: h1:BASE64_OF_THE_HASH

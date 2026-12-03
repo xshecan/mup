@@ -190,3 +190,71 @@ func TestLoadRejectsBadKeyLists(t *testing.T) {
 		t.Fatalf("Load with %d keys: %v", MaxRouterKeys, err)
 	}
 }
+
+// A key of the keys list can be a mapping with a name, and an entry with one
+// key can name it with name. Each router slot carries the name of its key.
+func TestLoadRouterKeyNames(t *testing.T) {
+	t.Parallel()
+
+	app, err := Load(writeFile(t, fmt.Sprintf(`
+client:
+  advertise: 192.0.2.10
+  servers:
+    - server: alpha
+      routes: [198.51.100.1:5000/udp]
+router:
+  listen: 51820
+  servers:
+    - server: alpha
+      keys:
+        - name: one
+          key: %s
+        - %s
+    - bridge: 127.0.0.1:51830
+      name: far
+      key: %s
+`, testKey(1), testKey(2), testKey(3))))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := []RouterSlot{
+		{Node: 0, Key: testKey(1), Name: "one"},
+		{Node: 0, Key: testKey(2)},
+		{Node: 1, Key: testKey(3), Name: "far"},
+	}
+	if slots := app.Client.RouterSlots(app.Router); !reflect.DeepEqual(slots, want) {
+		t.Fatalf("router slots = %#v, want %#v", slots, want)
+	}
+}
+
+func TestLoadRejectsBadRouterKeyNames(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		entry string
+		want  string
+	}{
+		"name with keys": {fmt.Sprintf("name: one\n      keys: [%s]", testKey(1)), "give each key of keys its own name"},
+		"bad name":       {fmt.Sprintf("keys:\n        - name: One_1\n          key: %s", testKey(1)), `invalid key name "One_1"`},
+		"raw key":        {"keys:\n        - name: one\n          key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "mupctl hash-key"},
+		"raw key item":   {"keys: [AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=]", "mupctl hash-key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Load(writeFile(t, `
+client:
+  advertise: 192.0.2.10
+  servers:
+    - server: alpha
+      routes: [198.51.100.1:5000/udp]
+router:
+  listen: 51820
+  servers:
+    - server: alpha
+      `+test.entry+"\n"))
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Load error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}

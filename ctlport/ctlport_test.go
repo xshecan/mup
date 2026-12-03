@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -294,13 +295,13 @@ func TestReplayedPacketGetsNoReply(t *testing.T) {
 	t.Parallel()
 	server, conn, clock, client := newRecordingServer(t, newTestKeys(t))
 	packet := sealTestRequest(t, client, clock.now, 1)
-	server.handle(context.Background(), packet, testSource)
-	server.handle(context.Background(), packet, testSource)
+	server.handle(context.Background(), packet, testSource, nil)
+	server.handle(context.Background(), packet, testSource, nil)
 	if len(conn.sent) != 1 {
 		t.Fatalf("the daemon sent %d datagrams, want 1 for the first packet only", len(conn.sent))
 	}
 	// A new try of the same request ID gets the kept reply.
-	server.handle(context.Background(), sealTestRequest(t, client, clock.now, 1), testSource)
+	server.handle(context.Background(), sealTestRequest(t, client, clock.now, 1), testSource, nil)
 	if len(conn.sent) != 2 {
 		t.Fatalf("the daemon sent %d datagrams, want the kept reply again", len(conn.sent))
 	}
@@ -309,12 +310,12 @@ func TestReplayedPacketGetsNoReply(t *testing.T) {
 func TestOldSendTimeGetsNoReply(t *testing.T) {
 	t.Parallel()
 	server, conn, clock, client := newRecordingServer(t, newTestKeys(t))
-	server.handle(context.Background(), sealTestRequest(t, client, clock.now.Add(-31*time.Second), 1), testSource)
-	server.handle(context.Background(), sealTestRequest(t, client, clock.now.Add(31*time.Second), 2), testSource)
+	server.handle(context.Background(), sealTestRequest(t, client, clock.now.Add(-31*time.Second), 1), testSource, nil)
+	server.handle(context.Background(), sealTestRequest(t, client, clock.now.Add(31*time.Second), 2), testSource, nil)
 	if len(conn.sent) != 0 {
 		t.Fatalf("the daemon sent %d datagrams to requests outside the clock window", len(conn.sent))
 	}
-	server.handle(context.Background(), sealTestRequest(t, client, clock.now.Add(-29*time.Second), 3), testSource)
+	server.handle(context.Background(), sealTestRequest(t, client, clock.now.Add(-29*time.Second), 3), testSource, nil)
 	if len(conn.sent) != 1 {
 		t.Fatalf("the daemon sent %d datagrams to a request inside the clock window, want 1", len(conn.sent))
 	}
@@ -324,7 +325,7 @@ func TestRateLimitDropsThePacketsOverFiftyInOneSecond(t *testing.T) {
 	t.Parallel()
 	server, conn, clock, client := newRecordingServer(t, newTestKeys(t))
 	for index := range 60 {
-		server.handle(context.Background(), sealTestRequest(t, client, clock.now, byte(index)), testSource)
+		server.handle(context.Background(), sealTestRequest(t, client, clock.now, byte(index)), testSource, nil)
 	}
 	if len(conn.sent) != RateLimit {
 		t.Fatalf("the daemon answered %d of 60 packets in one instant, want %d", len(conn.sent), RateLimit)
@@ -332,14 +333,14 @@ func TestRateLimitDropsThePacketsOverFiftyInOneSecond(t *testing.T) {
 	// Invalid packets also take tokens.
 	clock.now = clock.now.Add(100 * time.Millisecond)
 	for range 5 {
-		server.handle(context.Background(), []byte{typeRequest, 1, 2, 3}, testSource)
+		server.handle(context.Background(), []byte{typeRequest, 1, 2, 3}, testSource, nil)
 	}
-	server.handle(context.Background(), sealTestRequest(t, client, clock.now, 200), testSource)
+	server.handle(context.Background(), sealTestRequest(t, client, clock.now, 200), testSource, nil)
 	if len(conn.sent) != RateLimit {
 		t.Fatalf("the daemon answered a packet after the tokens of 0.1 s went to invalid packets")
 	}
 	clock.now = clock.now.Add(time.Second)
-	server.handle(context.Background(), sealTestRequest(t, client, clock.now, 201), testSource)
+	server.handle(context.Background(), sealTestRequest(t, client, clock.now, 201), testSource, nil)
 	if len(conn.sent) != RateLimit+1 {
 		t.Fatalf("the daemon answered %d packets, want %d after one second", len(conn.sent), RateLimit+1)
 	}
@@ -348,12 +349,12 @@ func TestRateLimitDropsThePacketsOverFiftyInOneSecond(t *testing.T) {
 func TestKeptRepliesExpire(t *testing.T) {
 	t.Parallel()
 	server, _, clock, client := newRecordingServer(t, newTestKeys(t))
-	server.handle(context.Background(), sealTestRequest(t, client, clock.now, 1), testSource)
+	server.handle(context.Background(), sealTestRequest(t, client, clock.now, 1), testSource, nil)
 	if len(server.kept) != 1 || len(server.seen) != 1 {
 		t.Fatalf("kept %d replies and %d keys, want 1 and 1", len(server.kept), len(server.seen))
 	}
 	clock.now = clock.now.Add(KeepTime + 2*time.Second)
-	server.handle(context.Background(), sealTestRequest(t, client, clock.now, 2), testSource)
+	server.handle(context.Background(), sealTestRequest(t, client, clock.now, 2), testSource, nil)
 	if _, ok := server.kept[requestID{1}]; ok || len(server.seen) != 1 {
 		t.Fatalf("an old reply or key stayed: %d replies, %d keys", len(server.kept), len(server.seen))
 	}
@@ -389,10 +390,55 @@ func TestAFloodFromOneSourceLeavesOtherSourcesTheirLimit(t *testing.T) {
 	server, conn, clock, client := newRecordingServer(t, newTestKeys(t))
 	flood := &net.UDPAddr{IP: net.IPv4(203, 0, 113, 9), Port: 50000}
 	for range 200 {
-		server.handle(context.Background(), []byte{typeRequest, 1, 2, 3}, flood)
+		server.handle(context.Background(), []byte{typeRequest, 1, 2, 3}, flood, nil)
 	}
-	server.handle(context.Background(), sealTestRequest(t, client, clock.now, 1), testSource)
+	server.handle(context.Background(), sealTestRequest(t, client, clock.now, 1), testSource, nil)
 	if len(conn.sent) != 1 {
 		t.Fatalf("the daemon sent %d datagrams after a flood from another source, want 1", len(conn.sent))
+	}
+}
+
+// TestAReplyLeavesFromTheAddressOfTheRequest sends a request to 127.0.0.2 on
+// a socket of all addresses. The route back to the client picks 127.0.0.1,
+// and the client drops a reply from that address.
+func TestAReplyLeavesFromTheAddressOfTheRequest(t *testing.T) {
+	t.Parallel()
+	probe, err := net.ListenPacket("udp4", "127.0.0.2:0")
+	if err != nil {
+		t.Skipf("127.0.0.2 is not a local address here: %v", err)
+	}
+	_ = probe.Close()
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := newTestKeys(t)
+	server, err := NewServer(socket, keys.daemonPrivate, keys.clientPublic, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if server.local == nil {
+		t.Fatal("the server cannot read the destination address of a request")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = server.Serve(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		_ = socket.Close()
+	})
+	address := net.JoinHostPort("127.0.0.2", strconv.Itoa(socket.LocalAddr().(*net.UDPAddr).Port))
+	status, body, err := get(t, newTestClient(t, address, keys.clientPrivate, keys.daemonPublic), "http://mup/v1/status")
+	if err != nil {
+		t.Fatalf("no reply from %s: %v", address, err)
+	}
+	if status != http.StatusOK || body != "ok" {
+		t.Fatalf("got %d %q", status, body)
 	}
 }

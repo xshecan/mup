@@ -285,6 +285,34 @@ func TestParseCommandRejectsInvalidCommands(t *testing.T) {
 	}
 }
 
+func TestFollowWatchesTheCommandsOtherThanLogs(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{{"status", "-f"}, {"peers", "--follow"}, {"get", "paths", "-f"}} {
+		opts, err := parseOptions(args)
+		if err != nil {
+			t.Fatalf("parseOptions(%q): %v", args, err)
+		}
+		if !opts.watch || opts.follow {
+			t.Fatalf("parseOptions(%q) gives watch %v and follow %v, want watch only", args, opts.watch, opts.follow)
+		}
+		if _, err := parseCommand(opts); err != nil {
+			t.Fatalf("parseCommand(%q): %v", args, err)
+		}
+	}
+	opts, err := parseOptions([]string{"logs", "-f"})
+	if err != nil || !opts.follow || opts.watch {
+		t.Fatalf("logs -f gives follow %v and watch %v, %v: want follow only", opts.follow, opts.watch, err)
+	}
+	opts, err = parseOptions([]string{"add", "path", "x", "-f"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseCommand(opts); err == nil {
+		t.Fatal("add -f unexpectedly succeeded")
+	}
+}
+
 func TestResolveSocket(t *testing.T) {
 	t.Parallel()
 

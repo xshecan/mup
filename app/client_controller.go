@@ -241,7 +241,10 @@ type clientController struct {
 	groups []*pathGroup
 	// bridges are the router bridges, by node ID. They have no paths and
 	// never change.
-	bridges       []routerBridge
+	bridges []routerBridge
+	// routerSlots are the router keys in the order of their slots, which
+	// name the key that a peer matched.
+	routerSlots   []config.RouterSlot
 	initial       []dataplane.PathSettings
 	dataplane     clientDataplane
 	resolver      routeResolver
@@ -338,6 +341,7 @@ func newClientController(
 		nonce:         settings.InstanceNonce,
 		groups:        groups,
 		bridges:       bridges,
+		routerSlots:   client.RouterSlots(router),
 		policies:      policies,
 		initial:       settings.Paths,
 		dataplane:     plane,
@@ -1330,6 +1334,16 @@ func (c *clientController) serverName(node uint8) string {
 	return ""
 }
 
+// routerKeyName returns the name of the router key that a peer matched. A
+// slot of another node, after a change of the router keys, has no name.
+func (c *clientController) routerKeyName(route dataplane.ClientRoute) string {
+	slot := int(route.Key) - 1
+	if slot < 0 || slot >= len(c.routerSlots) || c.routerSlots[slot].Node != int(route.Node) {
+		return ""
+	}
+	return c.routerSlots[slot].Name
+}
+
 func (c *clientController) Peers() (api.PeerList, error) {
 	routes, err := c.dataplane.ClientRoutes()
 	if err != nil {
@@ -1340,6 +1354,7 @@ func (c *clientController) Peers() (api.PeerList, error) {
 		peers = append(peers, api.Peer{
 			Token:       route.Token,
 			Server:      c.serverName(route.Node),
+			Key:         c.routerKeyName(route),
 			Address:     route.Peer.String(),
 			Local:       route.Local.String(),
 			Interface:   c.interfaceName(route.Ifindex),

@@ -790,7 +790,8 @@ static __always_inline void mup_blake2s_compress(struct router_scratch *s,
  * block, so a slot takes two compressions: bytes 0 to 63 up to byte 128 of
  * the keyed hash, then bytes 64 to 115 with zero padding up to byte 180, the
  * last block. The first 16 bytes of the output are the mac1. On a match it
- * writes the node to router_scratch and returns 1, which ends the loop.
+ * writes the node and the slot plus one in bits 8 to 15 to router_scratch,
+ * and returns 1, which ends the loop.
  */
 static long mup_router_try_key(__u32 slot, void *unused)
 {
@@ -824,14 +825,14 @@ static long mup_router_try_key(__u32 slot, void *unused)
 	if (s->h[0] != MUP_LE32(s->mac[0]) || s->h[1] != MUP_LE32(s->mac[1]) ||
 	    s->h[2] != MUP_LE32(s->mac[2]) || s->h[3] != MUP_LE32(s->mac[3]))
 		return 0;
-	s->node = node;
+	s->node = (__s32)(node | ((slot + 1) << 8));
 	return 1;
 }
 
 /*
  * mup_router_match returns the node of the first router key slot that gives
  * the mac1 of the handshake initiation in the UDP packet skb and whose node
- * is in node_mask, or -1. It walks the slots with bpf_loop, so the verifier
+ * is in node_mask, with the slot plus one in bits 8 to 15, or -1. It walks the slots with bpf_loop, so the verifier
  * checks the BLAKE2s work of a slot once and not once for each slot. All
  * running values live in router_scratch, and the verifier checks this global
  * function once.
@@ -899,14 +900,15 @@ static __always_inline __u32 mup_wg_index(const __u8 *bytes)
 /*
  * mup_route_peer returns the node of a peer packet on a routed listener with
  * the nodes in node_mask, or a negative drop reason. A handshake initiation
- * goes to the node whose router key matches its mac1. Another packet goes to
+ * goes to the node whose router key matches its mac1, and key gets the slot
+ * of that key plus one. Other packets leave key as it is. Another packet goes to
  * the node of its endpoint record. A transport packet or a cookie reply from
  * an unknown endpoint goes to the node of its receiver index.
  */
 static __always_inline int mup_route_peer(struct __sk_buff *skb,
 					  const struct mup_packet *packet,
 					  const struct peer_endpoint_key_v1 *endpoint,
-					  __u32 node_mask)
+					  __u32 node_mask, __u32 *key)
 {
 	struct peer_token_value_v1 *existing;
 	__u32 *indexed;
@@ -919,7 +921,10 @@ static __always_inline int mup_route_peer(struct __sk_buff *skb,
 	type = packet->payload[0];
 	if (type == 1) {
 		node = mup_router_match(skb, node_mask);
-		return node < 0 ? -MUP_DROP_ROUTER_NO_MATCH : (node & 7);
+		if (node < 0)
+			return -MUP_DROP_ROUTER_NO_MATCH;
+		*key = ((__u32)node >> 8) & 0xff;
+		return node & 7;
 	}
 	existing = bpf_map_lookup_elem(&client_peer_by_endpoint, endpoint);
 	if (existing && ((node_mask >> (existing->node & 7)) & 1))
@@ -974,10 +979,16 @@ static __always_inline void mup_set_endpoint_node(
 		reverse->node = node;
 }
 
+/*
+ * get_or_create_client_route returns the token of the endpoint, and makes a
+ * new route for a new endpoint. key is the router key slot plus one of a
+ * handshake initiation, or 0 to keep the key of the route.
+ */
 static __always_inline int get_or_create_client_route(
 	const struct peer_endpoint_key_v1 *endpoint,
 	__u32 ifindex,
 	__u32 node,
+	__u32 key,
 	__u32 *peer_token)
 {
 	struct peer_token_value_v1 *existing;
@@ -994,6 +1005,8 @@ static __always_inline int get_or_create_client_route(
 		existing->last_seen_ns = now;
 		*peer_token = existing->peer_token;
 		mup_set_endpoint_node(existing, node);
+		if (key)
+			existing->key = key;
 		return MUP_DROP_NONE;
 	}
 
@@ -1011,6 +1024,7 @@ static __always_inline int get_or_create_client_route(
 
 	candidate.peer_token = allocated;
 	candidate.node = node;
+	candidate.key = key;
 	candidate.last_seen_ns = now;
 	update_error = bpf_map_update_elem(&client_peer_by_endpoint, endpoint,
 					   &candidate, BPF_NOEXIST);
@@ -1022,6 +1036,8 @@ static __always_inline int get_or_create_client_route(
 		existing->last_seen_ns = now;
 		*peer_token = existing->peer_token;
 		mup_set_endpoint_node(existing, node);
+		if (key)
+			existing->key = key;
 		return MUP_DROP_NONE;
 	}
 
@@ -2626,7 +2642,7 @@ __attribute__((noinline)) int mup_router_bridge_in(struct __sk_buff *skb)
  * they are, without a token. A node without a router bridge has no path.
  */
 __attribute__((noinline)) int mup_router_bridge_forward(struct __sk_buff *skb,
-							__u32 node)
+							__u32 node, __u32 key)
 {
 	struct mup_packet packet = {};
 	struct peer_endpoint_key_v1 endpoint = {};
@@ -2651,7 +2667,7 @@ __attribute__((noinline)) int mup_router_bridge_forward(struct __sk_buff *skb,
 	if (complete_udp_checksum(skb, &packet))
 		return count_and_drop(skb, MUP_DROP_CHECKSUM);
 	result = get_or_create_client_route(&endpoint, skb->ifindex, node & 7,
-					    &peer_token);
+					    key & 0xff, &peer_token);
 	if (result != MUP_DROP_NONE)
 		return count_and_drop(skb, result);
 	if (peer_token == 0 || peer_token > MUP_MAX_PEER_TOKEN)
@@ -2683,6 +2699,7 @@ int mup_client_ingress(struct __sk_buff *skb)
 	struct client_listener_v1 *listener;
 	__u32 configuration_key = 0;
 	__u32 peer_token = 0;
+	__u32 key = 0;
 	__u32 node_mask;
 	__u32 routed;
 	__u32 node;
@@ -2795,7 +2812,8 @@ int mup_client_ingress(struct __sk_buff *skb)
 	endpoint.source_port = packet.source_port;
 	endpoint.listen_port = packet.destination_port;
 	if (routed) {
-		int routed_node = mup_route_peer(skb, &packet, &endpoint, node_mask);
+		int routed_node = mup_route_peer(skb, &packet, &endpoint,
+						 node_mask, &key);
 
 		if (routed_node < 0)
 			return count_and_drop(skb, (__u32)-routed_node);
@@ -2807,7 +2825,7 @@ int mup_client_ingress(struct __sk_buff *skb)
 	 * a group sends its peers to its router bridge.
 	 */
 	if (!group)
-		return mup_router_bridge_forward(skb, node);
+		return mup_router_bridge_forward(skb, node, key);
 	/* Only a packet on loopback can still have CHECKSUM_PARTIAL here. */
 	partial = skb->ifindex == MUP_LOOPBACK_IFINDEX &&
 		  mup_udp_is_partial(&packet);
@@ -2815,7 +2833,7 @@ int mup_client_ingress(struct __sk_buff *skb)
 	if (complete_udp_checksum(skb, &packet))
 		return count_and_drop(skb, MUP_DROP_CHECKSUM);
 
-	result = get_or_create_client_route(&endpoint, skb->ifindex, node,
+	result = get_or_create_client_route(&endpoint, skb->ifindex, node, key,
 					    &peer_token);
 	if (result != MUP_DROP_NONE)
 		return count_and_drop(skb, result);

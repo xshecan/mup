@@ -335,11 +335,12 @@ func printPeers(w io.Writer, peers []api.Peer) {
 		return
 	}
 	table := newTable(w)
-	row(table, "TOKEN", "SERVER", "PEER", "LOCAL", "INTERFACE", "IDLE")
+	row(table, "TOKEN", "SERVER", "KEY", "PEER", "LOCAL", "INTERFACE", "IDLE")
 	for _, peer := range peers {
 		row(table,
 			strconv.FormatUint(uint64(peer.Token), 10),
 			orDash(peer.Server),
+			orDash(peer.Key),
 			peer.Address,
 			peer.Local,
 			orDash(peer.Interface),

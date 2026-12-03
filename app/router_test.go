@@ -112,6 +112,44 @@ func TestPeersOnTheRouterListenerNameTheirServer(t *testing.T) {
 	}
 }
 
+// A peer shows the name of the router key slot that it matched. A slot of
+// another node, or a slot out of range, shows no name.
+func TestPeersOnTheRouterListenerNameTheirKey(t *testing.T) {
+	t.Parallel()
+
+	router := &config.Router{
+		Listen: config.Listen{Port: 51900},
+		Servers: []config.RouterEntry{
+			{Server: "alpha", KeyName: "one", Key: routerKey(1)},
+			{Server: "beta", Keys: []config.RouterKey{routerKey(2), routerKey(3)}, KeyNames: []string{"two", ""}},
+		},
+	}
+	fixture := newRouterFixture(t, router,
+		routedGroup(t, "alpha", config.ModeFailover, "198.51.100.1:5000/udp"),
+		routedGroup(t, "beta", config.ModeFailover, "203.0.113.1:6000/udp"),
+	)
+	local := netip.MustParseAddrPort("192.0.2.10:51900")
+	fixture.dataplane.routes = []dataplane.ClientRoute{
+		{Token: 1, Local: local, Node: 0, Key: 1},
+		{Token: 2, Local: local, Node: 1, Key: 2},
+		{Token: 3, Local: local, Node: 1, Key: 3},
+		{Token: 4, Local: local, Node: 1, Key: 1},
+		{Token: 5, Local: local, Node: 1, Key: 9},
+		{Token: 6, Local: local, Node: 0},
+	}
+	peers, err := fixture.controller.Peers()
+	if err != nil {
+		t.Fatalf("Peers: %v", err)
+	}
+	var names []string
+	for _, peer := range peers.Peers {
+		names = append(names, peer.Key)
+	}
+	if !slices.Equal(names, []string{"one", "two", "", "", "", ""}) {
+		t.Fatalf("peer keys = %q, want [one two and four empty names]", names)
+	}
+}
+
 func TestTwoServersOnTheRouterShareOneEgressSocket(t *testing.T) {
 	t.Parallel()
 

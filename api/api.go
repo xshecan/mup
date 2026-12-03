@@ -227,10 +227,12 @@ type MemberList struct {
 }
 
 // Peer is one WireGuard peer of a client. Server names the server entry that
-// the peer goes to.
+// the peer goes to. Key is the name of the router key that matched the last
+// handshake initiation of the peer, or empty.
 type Peer struct {
 	Token       uint32  `json:"token"`
 	Server      string  `json:"server,omitempty"`
+	Key         string  `json:"key,omitempty"`
 	Address     string  `json:"address"`
 	Local       string  `json:"local"`
 	Interface   string  `json:"interface,omitempty"`

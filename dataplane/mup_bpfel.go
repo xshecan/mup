@@ -222,7 +222,8 @@ type mupPeerTokenValueV1 struct {
 	_          structs.HostLayout
 	PeerToken  uint32
 	Node       uint8
-	Padding    [3]uint8
+	Key        uint8
+	Padding    [2]uint8
 	LastSeenNs uint64
 }
 

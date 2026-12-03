@@ -74,13 +74,15 @@ Flags:
                       /run/mup/bridge.sock.
   --context NAME      Send the command to the control port of the context NAME.
   -o, --output FORMAT table, wide, or json. The default is table.
-  -w, --watch         Show the output again every second (status and get only).
+  -w, --watch         Ask again and show the output every second (status, get,
+                      and the list commands).
   --server NAME       The server entry of the group for add and set. A client
                       with one server entry does not need it.
   --egress            Add, delete, or set an egress path or the egress mode.
   --bridge            Add a path through a MUP bridge.
   --tail N            Print only the last N log lines (logs only).
-  -f, --follow        Ask for new log lines every second (logs only).
+  -f, --follow        Ask for new log lines every second with logs. With
+                      status, get, and the list commands, -f is -w.
 `
 
 const watchInterval = time.Second
@@ -244,6 +246,11 @@ func parseOptions(args []string) (options, error) {
 	default:
 		return options{}, fmt.Errorf("unknown output format %q: use table, wide, or json", opts.output)
 	}
+	// --follow follows the log. On the other commands it is --watch, which
+	// asks the daemon again every second.
+	if opts.follow && len(opts.args) > 0 && opts.args[0] != "logs" && opts.args[0] != "log" {
+		opts.follow, opts.watch = false, true
+	}
 	return opts, nil
 }
 
@@ -268,7 +275,7 @@ func parseCommand(opts options) (command, error) {
 	args := opts.args
 	verb := args[0]
 	if _, list := listCommand(verb); opts.watch && verb != "status" && verb != "get" && !list {
-		return nil, fmt.Errorf("--watch works only with status and the list commands")
+		return nil, fmt.Errorf("--watch and --follow work only with status, get, the list commands, and logs for --follow")
 	}
 	if opts.server != "" && verb != "add" && verb != "set" {
 		return nil, fmt.Errorf("--server works only with add and set")
@@ -279,8 +286,8 @@ func parseCommand(opts options) (command, error) {
 	if opts.bridge && verb != "add" {
 		return nil, fmt.Errorf("--bridge works only with add")
 	}
-	if (opts.hasTail || opts.follow) && verb != "logs" && verb != "log" {
-		return nil, fmt.Errorf("--tail and --follow work only with logs")
+	if opts.hasTail && verb != "logs" && verb != "log" {
+		return nil, fmt.Errorf("--tail works only with logs")
 	}
 	if opts.address != "" || opts.publicKey != "" {
 		return nil, fmt.Errorf("--address and --public-key work only with context add")

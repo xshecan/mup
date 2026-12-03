@@ -12,6 +12,8 @@ import (
 	"net/netip"
 	"strconv"
 	"time"
+
+	"golang.org/x/net/ipv4"
 )
 
 const (
@@ -45,7 +47,11 @@ const (
 // does not decrypt, that is too old, that it saw before, or that is over the
 // rate limit.
 type Server struct {
-	conn    net.PacketConn
+	conn net.PacketConn
+	// local reads the destination address of each request on an IPv4 UDP
+	// socket, so that the reply leaves from that address. It is nil for
+	// other sockets.
+	local   *ipv4.PacketConn
 	keys    daemonKeys
 	handler http.Handler
 	now     func() time.Time
@@ -97,6 +103,7 @@ func NewServer(conn net.PacketConn, private, client Key, handler http.Handler) (
 	}
 	return &Server{
 		conn:    conn,
+		local:   localAddressReader(conn),
 		keys:    keys,
 		handler: handler,
 		now:     time.Now,
@@ -107,6 +114,25 @@ func NewServer(conn net.PacketConn, private, client Key, handler http.Handler) (
 	}, nil
 }
 
+// localAddressReader returns a reader of the destination address of each
+// request, or nil when the socket cannot report it. A socket on 0.0.0.0 then
+// replies from the address that the request went to, and not from the address
+// of the route back. A client drops a reply from another address.
+func localAddressReader(conn net.PacketConn) *ipv4.PacketConn {
+	udp, ok := conn.(*net.UDPConn)
+	if !ok {
+		return nil
+	}
+	if address, ok := udp.LocalAddr().(*net.UDPAddr); !ok || address.IP.To4() == nil {
+		return nil
+	}
+	reader := ipv4.NewPacketConn(udp)
+	if err := reader.SetControlMessage(ipv4.FlagDst, true); err != nil {
+		return nil
+	}
+	return reader
+}
+
 // Serve answers requests until ctx ends or the socket fails. It handles one
 // request at a time, so a request ID that comes again while its first
 // request runs waits, and then gets the kept reply.
@@ -115,7 +141,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	defer stop()
 	buffer := make([]byte, MaxRequestPacket+1)
 	for {
-		count, source, err := s.conn.ReadFrom(buffer)
+		count, source, local, err := s.read(buffer)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -126,12 +152,27 @@ func (s *Server) Serve(ctx context.Context) error {
 			time.Sleep(readErrorPause)
 			continue
 		}
-		s.handle(ctx, buffer[:count], source)
+		s.handle(ctx, buffer[:count], source, local)
 	}
 }
 
-// handle answers one datagram, or drops it.
-func (s *Server) handle(ctx context.Context, packet []byte, source net.Addr) {
+// read reads one datagram. local is the address that the datagram went to,
+// or nil when the socket does not report it.
+func (s *Server) read(buffer []byte) (count int, source net.Addr, local net.IP, err error) {
+	if s.local == nil {
+		count, source, err = s.conn.ReadFrom(buffer)
+		return count, source, nil, err
+	}
+	count, control, source, err := s.local.ReadFrom(buffer)
+	if control != nil && control.Dst.To4() != nil && !control.Dst.IsUnspecified() {
+		local = control.Dst
+	}
+	return count, source, local, err
+}
+
+// handle answers one datagram, or drops it. local is the address that the
+// datagram went to, and the reply leaves from it.
+func (s *Server) handle(ctx context.Context, packet []byte, source net.Addr, local net.IP) {
 	now := s.now()
 	if !s.allow(now, source) {
 		return
@@ -149,12 +190,12 @@ func (s *Server) handle(ctx context.Context, packet []byte, source net.Addr) {
 	}
 	s.seen[request.ephemeral] = now
 	if kept, ok := s.kept[request.id]; ok {
-		s.send(request.replyKey, request.id, kept.response, source)
+		s.send(request.replyKey, request.id, kept.response, source, local)
 		return
 	}
 	response := s.serveHTTP(ctx, request.http, source)
 	s.keep(request.id, response, now)
-	s.send(request.replyKey, request.id, response, source)
+	s.send(request.replyKey, request.id, response, source, local)
 }
 
 // allow takes one token of the rate limit of the source address and one
@@ -227,14 +268,25 @@ func (s *Server) dropOldestReply() {
 	delete(s.kept, id)
 }
 
-func (s *Server) send(key sharedKey, id requestID, response []byte, destination net.Addr) {
+func (s *Server) send(key sharedKey, id requestID, response []byte, destination net.Addr, local net.IP) {
 	packets, err := sealReply(key, id, response)
 	if err != nil {
 		return
 	}
 	for _, packet := range packets {
-		_, _ = s.conn.WriteTo(packet, destination)
+		s.write(packet, destination, local)
 	}
+}
+
+// write sends one datagram from the address local. Without local, or when the
+// kernel refuses local as a source, the route back picks the source address.
+func (s *Server) write(packet []byte, destination net.Addr, local net.IP) {
+	if s.local != nil && local != nil {
+		if _, err := s.local.WriteTo(packet, &ipv4.ControlMessage{Src: local}, destination); err == nil {
+			return
+		}
+	}
+	_, _ = s.conn.WriteTo(packet, destination)
 }
 
 // serveHTTP runs one HTTP request through the handler and returns the HTTP

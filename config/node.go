@@ -23,6 +23,15 @@ const MaxRouterKeys = 32
 // serverName is the form of the name of a server entry.
 var serverName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}$`)
 
+// validateRouterKeyName checks the form of the name of a router key. It has
+// the form of a server name.
+func validateRouterKeyName(name string) error {
+	if !serverName.MatchString(name) {
+		return fmt.Errorf("invalid key name %q: use 1 to 31 lowercase letters, digits, or hyphens, with a letter or a digit first", name)
+	}
+	return nil
+}
+
 // ValidateServerName checks the form of the name of a server entry: a
 // lowercase letter or a digit, then at most 30 lowercase letters, digits, or
 // hyphens.
@@ -181,15 +190,19 @@ func (r *Router) bridgeKeys(target netip.AddrPort) []RouterKey {
 
 // RouterEntry gives a server, or a router bridge, the mac1 keys of its
 // WireGuard servers. An entry has exactly one of Server and Bridge, and
-// exactly one of Key and Keys. A router bridge sends its peers straight to
+// exactly one of Key and Keys. KeyName is the name of Key, and KeyNames holds
+// the name of each key of Keys. A name is optional, and mupctl peers shows it
+// for the peers of its key. A router bridge sends its peers straight to
 // the WireGuard endpoint Bridge, without MUP paths or a MUP server, and the
 // client does the NAT. Several entries can name one server or one target.
 // Then the keys of all of them belong to that server or router bridge.
 type RouterEntry struct {
-	Server string         `yaml:"server"`
-	Bridge netip.AddrPort `yaml:"bridge"`
-	Key    RouterKey      `yaml:"key"`
-	Keys   []RouterKey    `yaml:"keys,omitempty"`
+	Server   string         `yaml:"server"`
+	Bridge   netip.AddrPort `yaml:"bridge"`
+	KeyName  string         `yaml:"name,omitempty"`
+	Key      RouterKey      `yaml:"key"`
+	Keys     []RouterKey    `yaml:"keys,omitempty"`
+	KeyNames []string       `yaml:"-"`
 }
 
 // AllKeys returns the keys of the entry: Key, or else the keys of Keys.
@@ -200,21 +213,69 @@ func (e RouterEntry) AllKeys() []RouterKey {
 	return e.Keys
 }
 
+// AllKeyNames returns the name of each key of AllKeys. A key without a name
+// has an empty name.
+func (e RouterEntry) AllKeyNames() []string {
+	if !e.Key.IsZero() {
+		return []string{e.KeyName}
+	}
+	names := make([]string, len(e.Keys))
+	copy(names, e.KeyNames)
+	return names
+}
+
+// namedRouterKey is one item of the keys list of a router entry: a key, or a
+// name and a key.
+type namedRouterKey struct {
+	Name string
+	Key  RouterKey
+}
+
+// UnmarshalYAML reads h1:... or a mapping with name and key.
+func (k *namedRouterKey) UnmarshalYAML(unmarshal func(any) error) error {
+	var text string
+	if err := unmarshal(&text); err == nil {
+		key, err := ParseRouterKey(text)
+		if err != nil {
+			return err
+		}
+		*k = namedRouterKey{Key: key}
+		return nil
+	}
+	var raw struct {
+		Name string    `yaml:"name"`
+		Key  RouterKey `yaml:"key"`
+	}
+	if err := unmarshal(&raw); err != nil {
+		return err
+	}
+	*k = namedRouterKey{Name: raw.Name, Key: raw.Key}
+	return nil
+}
+
 // UnmarshalYAML reads a router entry, and the target of a router bridge as
 // IPv4:PORT.
 func (e *RouterEntry) UnmarshalYAML(unmarshal func(any) error) error {
 	var raw struct {
-		Server string      `yaml:"server"`
-		Bridge string      `yaml:"bridge"`
-		Key    RouterKey   `yaml:"key"`
-		Keys   []RouterKey `yaml:"keys"`
+		Server string           `yaml:"server"`
+		Bridge string           `yaml:"bridge"`
+		Name   string           `yaml:"name"`
+		Key    RouterKey        `yaml:"key"`
+		Keys   []namedRouterKey `yaml:"keys"`
 	}
 	if err := unmarshal(&raw); err != nil {
 		return err
 	}
 	// An empty list stays an empty list, so the validation can tell it from
 	// no list.
-	*e = RouterEntry{Server: raw.Server, Key: raw.Key, Keys: raw.Keys}
+	*e = RouterEntry{Server: raw.Server, KeyName: raw.Name, Key: raw.Key}
+	if raw.Keys != nil {
+		e.Keys = make([]RouterKey, len(raw.Keys))
+		e.KeyNames = make([]string, len(raw.Keys))
+		for index, key := range raw.Keys {
+			e.Keys[index], e.KeyNames[index] = key.Key, key.Name
+		}
+	}
 	if raw.Bridge == "" {
 		return nil
 	}
@@ -270,11 +331,12 @@ func (c Client) RouterBridges(router *Router) []RouterBridge {
 	return bridges
 }
 
-// RouterSlot is one router key of a client and the node ID of its server or
-// router bridge.
+// RouterSlot is one router key of a client, its name, and the node ID of its
+// server or router bridge.
 type RouterSlot struct {
 	Node int
 	Key  RouterKey
+	Name string
 }
 
 // RouterSlots returns the router keys of a valid client, in the order of the
@@ -297,8 +359,9 @@ func (c Client) RouterSlots(router *Router) []RouterSlot {
 		if !ok {
 			continue
 		}
-		for _, key := range entry.AllKeys() {
-			slots = append(slots, RouterSlot{Node: node, Key: key})
+		names := entry.AllKeyNames()
+		for index, key := range entry.AllKeys() {
+			slots = append(slots, RouterSlot{Node: node, Key: key, Name: names[index]})
 		}
 	}
 	return slots
@@ -515,6 +578,16 @@ func (r Router) validate(names map[string]bool) error {
 			return fmt.Errorf("router entry of %s has an empty keys list", entryLabel(entry))
 		case entry.Key.IsZero() && entry.Keys == nil:
 			return fmt.Errorf("router entry of %s needs a key", entryLabel(entry))
+		case entry.KeyName != "" && entry.Keys != nil:
+			return fmt.Errorf("router entry of %s has name and keys: give each key of keys its own name", entryLabel(entry))
+		}
+		for _, name := range entry.AllKeyNames() {
+			if name == "" {
+				continue
+			}
+			if err := validateRouterKeyName(name); err != nil {
+				return fmt.Errorf("router entry of %s: %w", entryLabel(entry), err)
+			}
 		}
 		for _, key := range entry.AllKeys() {
 			if key.IsZero() {
