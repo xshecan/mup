@@ -61,7 +61,7 @@ func buildPlan(appConfig config.App, nonce uint64, resolver routeResolver) (runt
 			Paths:         make([]dataplane.PathSettings, 0, config.MaxPaths),
 		}
 		var ingressReflectMask uint32
-		for _, group := range client.Groups {
+		for index, group := range client.Groups {
 			var pathMask uint8
 			first := len(settings.Paths)
 			for _, path := range group.Paths {
@@ -103,12 +103,40 @@ func buildPlan(appConfig config.App, nonce uint64, resolver routeResolver) (runt
 				settings.EgressPaths = append(settings.EgressPaths, &egressSettings)
 			}
 			settings.Groups = append(settings.Groups, dataplane.GroupSettings{
-				ListenPort: group.ListenPort,
+				ID:         uint8(index),
 				Mode:       group.Mode,
 				PathMask:   pathMask,
 				EgressMode: group.EgressMode,
 				DownMask:   egressMask,
 			})
+		}
+		for _, listener := range client.Listeners(appConfig.Router) {
+			settings.Listeners = append(settings.Listeners, dataplane.ListenerSettings{
+				IP: listener.Listen.IP, Port: listener.Listen.Port, NodeMask: listener.NodeMask(), Routed: listener.Routed,
+			})
+		}
+		if appConfig.Router != nil {
+			settings.RouterKeys = make(map[uint8][32]byte)
+			for index, group := range client.Groups {
+				if entry, ok := appConfig.Router.Entry(group.Name); ok {
+					settings.RouterKeys[uint8(index)] = entry.Key
+				}
+			}
+		}
+		// A router bridge takes the node ID after the servers. It has no
+		// registration, paths or health: the client sends its peers straight
+		// to its target.
+		for _, bridge := range client.RouterBridges(appConfig.Router) {
+			resolved, err := resolveRouterBridge(bridge.Target, resolver)
+			if err != nil {
+				return runtimePlan{}, err
+			}
+			if settings.RouterBridges == nil {
+				settings.RouterBridges = make(map[uint8]dataplane.RouterBridgeSettings)
+			}
+			settings.RouterBridges[uint8(bridge.Node)] = resolved
+			settings.RouterKeys[uint8(bridge.Node)] = bridge.Key
+			attachIfindexes = append(attachIfindexes, resolved.Ifindex)
 		}
 		settings.HealthyMask = (uint32(1)<<len(settings.Paths) - 1) &^ ingressReflectMask
 		return runtimePlan{
@@ -165,6 +193,37 @@ func buildPlan(appConfig config.App, nonce uint64, resolver routeResolver) (runt
 		attachIfindexes: uniqueSortedPositive(attachIfindexes),
 		server:          &settings,
 	}, nil
+}
+
+// resolveRouterBridge finds the source address and the interface of the
+// route to the target of a router bridge. A target on loopback takes the
+// source 127.0.0.1, and a target on another address of this host takes that
+// address. Both leave through the loopback interface, like a server target on
+// this host.
+func resolveRouterBridge(target netip.AddrPort, resolver routeResolver) (dataplane.RouterBridgeSettings, error) {
+	name := config.RouterBridgeName(target)
+	source := netip.AddrFrom4([4]byte{127, 0, 0, 1})
+	ifindex := 0
+	var err error
+	if !target.Addr().IsLoopback() {
+		source, ifindex, err = resolver.Resolve(target.Addr(), "")
+		if err != nil {
+			return dataplane.RouterBridgeSettings{}, fmt.Errorf("resolve the route of the router %s: %w", name, err)
+		}
+	}
+	if target.Addr().IsLoopback() || source == target.Addr() {
+		ifindex, err = resolver.LoopbackIndex()
+		if err != nil {
+			return dataplane.RouterBridgeSettings{}, fmt.Errorf("resolve the route of the router %s: %w", name, err)
+		}
+	}
+	if ifindex <= 0 {
+		return dataplane.RouterBridgeSettings{}, fmt.Errorf("resolve the route of the router %s: invalid interface index %d", name, ifindex)
+	}
+	if !source.Is4() || source.IsUnspecified() {
+		return dataplane.RouterBridgeSettings{}, fmt.Errorf("resolve the route of the router %s: no IPv4 source address", name)
+	}
+	return dataplane.RouterBridgeSettings{Target: target, Source: source, Ifindex: ifindex}, nil
 }
 
 func uniqueSortedPositive(values []int) []int {

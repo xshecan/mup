@@ -17,21 +17,21 @@ import (
 var (
 	bridgeAddress = netip.MustParseAddr("192.0.2.80")
 	bridgeServer  = netip.MustParseAddr("203.0.113.5")
-	bridgeAllowed = netip.MustParseAddr("203.0.114.7")
+	bridgeAllowed = netip.MustParseAddr("198.18.20.7")
 	bridgeClient  = netip.MustParseAddr("198.51.100.10")
 	bridgeMember  = netip.MustParseAddr("198.51.100.40")
 	// bridgeServer2 and bridgeAllowed2 belong to the second entry of a bridge
 	// with two entries.
 	bridgeServer2  = netip.MustParseAddr("203.0.113.6")
-	bridgeAllowed2 = netip.MustParseAddr("203.0.116.7")
+	bridgeAllowed2 = netip.MustParseAddr("198.18.22.7")
 )
 
 // bridgeEntry is the entry of bridgeCollection: the server 203.0.113.5, on
-// ports 9000 to 9399, that also takes wrapped replies from 203.0.114.0/24.
+// ports 9000 to 9399, that also takes wrapped replies from 198.18.20.0/24.
 var bridgeEntry = BridgeEntry{
 	Server: bridgeServer,
 	Ports:  config.PortRange{First: 9000, Last: 9399},
-	Allow:  []netip.Prefix{netip.MustParsePrefix("203.0.114.0/24")},
+	Allow:  []netip.Prefix{netip.MustParsePrefix("198.18.20.0/24")},
 }
 
 // bridgeCollection loads a bridge at 192.0.2.80 with the one entry
@@ -73,13 +73,13 @@ func bridgeCollectionOf(t *testing.T, entries ...BridgeEntry) *ebpf.Collection {
 
 // twoEntryBridgeCollection loads a bridge with bridgeEntry and a second entry
 // for the server 203.0.113.6, on ports 9400 to 9499, that also takes wrapped
-// replies from 203.0.116.0/24.
+// replies from 198.18.22.0/24.
 func twoEntryBridgeCollection(t *testing.T) *ebpf.Collection {
 	t.Helper()
 	return bridgeCollectionOf(t, bridgeEntry, BridgeEntry{
 		Server: bridgeServer2,
 		Ports:  config.PortRange{First: 9400, Last: 9499},
-		Allow:  []netip.Prefix{netip.MustParsePrefix("203.0.116.0/24")},
+		Allow:  []netip.Prefix{netip.MustParsePrefix("198.18.22.0/24")},
 	})
 }
 
@@ -201,7 +201,7 @@ func TestBridgeUnwrapsTheRepliesOfItsServer(t *testing.T) {
 		frame  []byte
 		reason protocol.DropReason
 	}{
-		"unknown sender":   {wrappedFrame(inner, netip.MustParseAddr("203.0.115.7"), 9200), protocol.DropBridgeSource},
+		"unknown sender":   {wrappedFrame(inner, netip.MustParseAddr("198.18.21.7"), 9200), protocol.DropBridgeSource},
 		"bad version":      {badVersion, protocol.DropBridgePacket},
 		"not a MUP packet": {wrappedFrame(icmpWireGuardFrame(t, bridgeClient, bridgeMember, 8, 9200, 0), bridgeServer, 9200), protocol.DropBridgePacket},
 	} {

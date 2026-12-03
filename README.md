@@ -27,7 +27,7 @@ If a path stops answering, the client moves traffic away from it. One server can
   <img alt="Two path groups that lead to two WireGuard targets" src=".docs/images/groups-light.svg">
 </picture>
 
-One client can also serve several WireGuard targets. A path group joins one listen port to the servers of one target. A peer selects its target with the port in its `Endpoint`.
+One client can also serve several WireGuard targets. A server entry, also called a path group, joins the paths to the MUP servers of one target. Each entry has a name. A peer selects its target with the port in its `Endpoint`. Entries can also share one port, and the router then picks the entry of each peer. See [Servers and the router](#servers-and-the-router).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".docs/images/modes-dark.svg">
@@ -110,7 +110,7 @@ The WireGuard server then sees the MUP server as the endpoint of each peer. Wire
 
 ## Configuration file
 
-The flags of the daemon configure one server, or one client with one group. A YAML file can do the same, and it can configure more groups. In the file, the list `servers` holds the groups, and the list `routes` of each entry holds its paths. The file selects the role. The directory `configs` has one example for each role.
+The flags of the daemon configure one server, or one client with one group. A YAML file can do the same, and it can configure more groups. In the file, the list `servers` holds the groups, and each entry has a `server` name. The list `routes` of each entry holds its paths. The optional top-level `router` lets groups share a listen port. The file selects the role. The directory `configs` has one example for each role.
 
 ```sh
 sudo ./mup --config configs/client.yaml
@@ -120,16 +120,18 @@ sudo ./mup --config configs/client.yaml
 client:
   advertise: 192.0.2.10
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       mode: failover
       routes:
         - 203.0.113.5:5000/udp
         - 203.0.113.6:5000/icmp
-    - port: 51821
+    - server: beta
+      listen: 51821
       mode: repeater
       routes:
-        - 198.51.100.20:6000/udp via 1.1.1.1
-        - 198.51.100.20:6000/icmp via 9.9.9.9
+        - 198.51.100.20:6000/udp via 198.18.18.1
+        - 198.51.100.20:6000/icmp via 198.18.19.9
 ```
 
 ```yaml
@@ -142,7 +144,11 @@ server:
 | --- | --- | --- |
 | `client.advertise` | `-s` | The advertised IP. |
 | `client.control_socket` | `--control-socket` | Optional. The socket for `mupctl`. An empty value turns the socket off. |
-| `client.servers[].port` | `-p` | The port where the group receives packets from its peers. |
+| `client.servers[].server` | `--name` | The name of the group. It has 1 to 31 lowercase letters, digits, or hyphens, and it starts with a letter or a digit. The names in a client are unique. With the flags, the default is `default`. |
+| `client.servers[].listen` | `-p` | Optional when the group has a router entry. The address where the group receives packets from its peers, as `PORT` or `IPV4:PORT`. A `PORT` alone means every local address. |
+| `router.listen` | None | The address that the groups of the router share, as `PORT` or `IPV4:PORT`. See [Servers and the router](#servers-and-the-router). |
+| `router.servers[].server` | None | The name of a group on the router. |
+| `router.servers[].key` | None | The router key of the WireGuard server of that group, in the form `h1:BASE64`. Run `mupctl hash-key PUBLIC_KEY` to get it. |
 | `client.servers[].mode` | `--mode` | Optional. The path mode of the group. The default is `failover`. |
 | `client.servers[].tolerance` | `--tolerance` | Optional. The loss tolerance of the group, as a percent from 0.1 to 100, for example `5%`. A path above the tolerance is degraded. The default is none. See [Loss tolerance and latency choice](#loss-tolerance-and-latency-choice). |
 | `client.servers[].prefer` | `--prefer` | Optional. `latency` makes the failover mode pick the path with the lowest RTT. The values are `latency` and `order`. The default is `order`, which keeps the existing choice. In another mode, `latency` is rejected. |
@@ -169,9 +175,9 @@ A filter on the network can drop the packets of one flow and pass the packets of
 
 ```yaml
 routes:
-  - 203.0.113.5:5000-5499/udp via 94.184.45.48/28
-  - 203.0.113.5:5500-5999/udp via 194.225.72.0/28
-  - 203.0.113.5:5000-5999/icmp via 94.184.45.48/28
+  - 203.0.113.5:5000-5499/udp via 198.18.11.48/28
+  - 203.0.113.5:5500-5999/udp via 198.18.5.0/28
+  - 203.0.113.5:5000-5999/icmp via 198.18.11.48/28
 ```
 
 The path starts on the first port of its range. If 10 REGISTER frames in a row get no answer, the client moves the path to a random other port of the range. The log shows the move. Each move without an answer doubles the wait for the next move, up to 16 times the first wait. An answer resets the wait. A server answer without a healthy reflector is an answer, so it does not move the path.
@@ -191,7 +197,8 @@ A path carries both directions: the server sends each reply back on the path of 
 client:
   advertise: 192.0.2.10
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       ingress:
         mode: failover
         routes:
@@ -226,9 +233,9 @@ A `via` on an ingress route reflects the path, in the other direction from an eg
 ```yaml
       ingress:
         routes:
-          - 160.119.74.88:9000/icmp via 6.7.8.9
-          - 160.119.74.88:9100/icmp via 87.107.117.192/28 per-packet
-          - 160.119.74.88:9200/udp via 194.225.72.10
+          - 198.18.3.88:9000/icmp via 198.18.17.9
+          - 198.18.3.88:9100/icmp via 198.18.4.192/28 per-packet
+          - 198.18.3.88:9200/udp via 198.18.5.10
 ```
 
 These rules apply:
@@ -246,7 +253,7 @@ The client must send a packet whose source is not the client address, which is t
 
 Every data packet that MUP sends has a source value. It is the UDP source port, or the ICMP Echo identifier. Without a source range, this value is fixed for each path:
 
-- An ingress UDP packet leaves the client from the listen port of its group.
+- An ingress UDP packet leaves the client from the listen port of its group, or from the router port when the group has no listen of its own.
 - An egress UDP packet leaves the server from the server port of the path.
 - An ICMP packet of either direction has the server port of the path as its identifier.
 
@@ -254,14 +261,14 @@ A network can limit or block one flow and pass the other flows. To spread a path
 
 ```yaml
 routes:
-  - 160.119.74.99:9000/udp src 20000-29999
-  - 160.119.74.99:9000/icmp via 87.107.117.192/28 per-packet src 20000-29999
+  - 198.18.3.99:9000/udp src 20000-29999
+  - 198.18.3.99:9000/icmp via 198.18.4.192/28 per-packet src 20000-29999
 ```
 
 ```yaml
 egress:
   bridges:
-    - 91.216.217.188:5000/udp via 178.160.228.1 src 5000-50000
+    - 198.18.13.188:5000/udp via 198.18.9.1 src 5000-50000
 ```
 
 These rules apply:
@@ -349,24 +356,25 @@ An ingress bridge is a `bridges` entry in `ingress`. The client configuration na
 
 A route with a bridge suffix lets the bridge send the last leg with a spoofed source. Use it for a server whose network drops spoofed packets. The server wraps each reply as for an egress route with that `via`. It sends the wrapper from its own address to the bridge B. The bridge removes the wrapper and sends the reply with the source that the via needs. For UDP, it sends a packet with X as the source. For ICMP, it sends an Echo Request to X with the client as the source.
 
-X is a return IP, or a return pool with an optional `per-peer` or `per-packet`. The suffix needs a `via`. The network of the bridge must let spoofed packets out. The route names the server for the reader. The client does not send that address to the server. Each server that gets the entry probes the bridge. In this example, the server cannot spoof, so the bridge 5.6.7.8 reflects its replies through the pool:
+X is a return IP, or a return pool with an optional `per-peer` or `per-packet`. The suffix needs a `via`. The network of the bridge must let spoofed packets out. The route names the server for the reader. The client does not send that address to the server. Each server that gets the entry probes the bridge. In this example, the server cannot spoof, so the bridge 198.18.16.8 reflects its replies through the pool:
 
 ```yaml
 client:
-  advertise: 160.119.74.74
+  advertise: 198.18.3.74
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       ingress:
         routes:
-          - 46.102.130.95:9000/icmp
+          - 198.18.1.95:9000/icmp
       egress:
         routes:
-          - 46.102.130.95:9200/icmp via 87.107.117.192/28 bridge 5.6.7.8
+          - 198.18.1.95:9200/icmp via 198.18.4.192/28 bridge 198.18.16.8
 ```
 
 ```yaml
 bridge:
-  server: 46.102.130.95
+  server: 198.18.1.95
   port: 9000-9399
 ```
 
@@ -374,27 +382,28 @@ bridge:
 
 A `bridges` entry with a `via` lets the server spoof the wrapper. Use it when the network of the client treats packets from the server address badly, for example with a bandwidth limit on foreign sources. A host near the client then passes the replies on. The transport of the entry sets the form of the wrapper and the form of the last leg. For UDP, the server sends the wrapped reply to the bridge B, with X or a member of the pool as the source address. For ICMP, the server sends it to X or a member of the pool, and X reflects it to the bridge B. The bridge removes the wrapper and sends the reply to the client from its own address. For UDP, this is a packet from the bridge address and the port. For ICMP, it is an Echo Reply from the bridge address.
 
-The bridge spoofs nothing, so its network needs no special rule. The network of the server must let the spoofed wrapper out. The bridge takes wrapped replies only from allowed sources, so it must list X, or the pool, in `bridge.allow`. For UDP, the host X never gets a packet. For ICMP, the host X gets one Echo Request for each reply, and it answers the bridge. In this example, the bridge 5.6.7.8 sends the replies, and the server wraps them from the pool:
+The bridge spoofs nothing, so its network needs no special rule. The network of the server must let the spoofed wrapper out. The bridge takes wrapped replies only from allowed sources, so it must list X, or the pool, in `bridge.allow`. For UDP, the host X never gets a packet. For ICMP, the host X gets one Echo Request for each reply, and it answers the bridge. In this example, the bridge 198.18.16.8 sends the replies, and the server wraps them from the pool:
 
 ```yaml
 client:
-  advertise: 160.119.74.74
+  advertise: 198.18.3.74
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       ingress:
         routes:
-          - 46.102.130.95:9000/icmp
+          - 198.18.1.95:9000/icmp
       egress:
         bridges:
-          - 5.6.7.8:9200/udp via 87.107.117.192/28
+          - 198.18.16.8:9200/udp via 198.18.4.192/28
 ```
 
 ```yaml
 bridge:
-  server: 46.102.130.95
+  server: 198.18.1.95
   port: 9000-9399
   allow:
-    - 87.107.117.192/28
+    - 198.18.4.192/28
 ```
 
 The UDP form needs a server and a client of v0.5.0 or later. The bridge needs no update for it. A server before v0.5.0 refuses the EGRESS_REGISTER of this form.
@@ -405,15 +414,16 @@ When the route from the server to the bridge is long, but the route from X to th
 
 ```yaml
 client:
-  advertise: 160.119.74.74
+  advertise: 198.18.3.74
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       ingress:
         routes:
-          - 46.102.130.95:9000/icmp
+          - 198.18.1.95:9000/icmp
       egress:
         bridges:
-          - 5.6.7.8:9300/icmp via 87.107.117.192/28 per-packet
+          - 198.18.16.8:9300/icmp via 198.18.4.192/28 per-packet
 ```
 
 The ICMP form needs a server and a bridge of v0.5.2 or later. The client needs v0.5.0 or later, as for the UDP form. An older bridge does not know the Echo wrapper, so the path stays unhealthy. Upgrade the bridge first, then the server. When the server gets v0.5.2, an entry `B:PORT/icmp via X` that ran with v0.5.0 or v0.5.1 changes its behavior. The server then reflects the wrapper through X, and it stops sending the forged UDP wrapper.
@@ -426,14 +436,14 @@ A bridge can have up to 8 entries. Each entry has its own server, its own port r
 
 ```yaml
 bridges:
-  - server: 160.119.74.33
+  - server: 198.18.3.33
     port: 9000-9999
     allow:
-      - 79.175.167.5/32
-  - server: 178.160.229.46
+      - 198.18.10.5/32
+  - server: 198.18.8.46
     port: 5000-5005
     allow:
-      - 178.160.228.0/24
+      - 198.18.9.0/24
 ```
 
 These rules apply to the entries:
@@ -472,16 +482,130 @@ The bridge host needs IPv4 forwarding (`net.ipv4.ip_forward=1`), because the bri
 To reach several WireGuard targets from one client, do these steps:
 
 1. For each target, start one or more MUP servers that forward to that target.
-2. In the client configuration file, add one entry under `servers` for each target. Add the routes to the servers of that target.
-3. In the configuration of each WireGuard peer, set the port in `Endpoint` to the listen port of its group.
+2. In the client configuration file, add one entry under `servers` for each target. Give it a `server` name and a `listen` port. Add the routes to the servers of that target.
+3. In the configuration of each WireGuard peer, set the port in `Endpoint` to the `listen` port of its group.
+
+To let several targets share one port, use the [router](#servers-and-the-router).
 
 These rules apply to groups:
 
 - All servers of a group must forward to the same target, because a WireGuard handshake fails against another identity.
 - A server address and port can be in one group only.
-- Two groups can use the same server host, through different ports or different addresses of it. The server keeps the listen port of each path, so each group gets its replies on its own paths. Both groups then reach the target of that server. This needs a server of v0.4.6 or later.
+- Two groups can use the same server host, through different ports or different addresses of it. The server keeps the listen port of each path, so each group gets its replies on its own paths. Both groups then reach the target of that server. This needs a server of v0.4.6 or later. Groups on the router share one listen port on the wire, so they cannot use the same server host. See [Limits of the router](#limits-of-the-router).
+- A client has at most 8 groups and router bridges together.
 - All groups share the 8 paths and the 4095 peers of a client.
 - If no path of a group is healthy, its peers have no path. MUP does not move them to another group, because that group leads to another target.
+
+## Servers and the router
+
+A client with several WireGuard targets can give each target its own listen port. The port in the `Endpoint` of a peer then selects the target. Some peers cannot change their port, for example when many peers use one port. The router lets all groups share one listen port. It picks the group of each peer from its WireGuard handshake.
+
+A WireGuard handshake initiation is the first packet of a session. It carries a field named mac1. The sender computes mac1 from the public key of the WireGuard server that it contacts. The client program computes the same value for the key of each group on the router. The group whose value equals the mac1 gets the peer. The client needs no private key. It needs only a hash of the public key, which is the router key.
+
+### Get the router key
+
+Run `mupctl hash-key` with the public key of the WireGuard server of the group. This is the key that `wg pubkey` prints on the target. The command needs no daemon.
+
+```sh
+mupctl hash-key PUBLIC_KEY
+```
+
+The output has the form `h1:BASE64`. Put it in the `key` of the router entry. The hash cannot give back the public key. A raw WireGuard key in the `key` field is an error:
+
+```text
+this looks like a raw WireGuard key. Run mupctl hash-key PUBLIC_KEY and put the h1: value here
+```
+
+### Example
+
+```yaml
+client:
+  advertise: 192.0.2.10
+  servers:
+    - server: alpha
+      mode: failover
+      routes:
+        - 203.0.113.5:5000/udp
+        - 203.0.113.6:5000/icmp
+    - server: beta
+      listen: 51821
+      mode: repeater
+      routes:
+        - 198.51.100.20:6000/udp via 198.18.18.1
+router:
+  listen: 51900
+  servers:
+    - server: alpha
+      key: h1:BASE64_OF_THE_HASH
+    - server: beta
+      key: h1:BASE64_OF_THE_HASH
+```
+
+In this example, `alpha` has no `listen`, so its peers use port 51900 only. The group `beta` has its own port, 51821, and it is also on the router. So its peers can use port 51821 or port 51900.
+
+### How the router works
+
+- A handshake initiation on the router port goes to the group with the matching key. If no key matches, MUP drops the packet and counts the drop reason 27 `ROUTER_NO_MATCH`.
+- A packet from a known peer endpoint follows the record of that endpoint.
+- A peer can change its address, for example when it roams. Its transport packets then come from an unknown endpoint. The client learns the receiver index of each session from the handshake response of the server. It uses that index to find the group of the peer. If the index is unknown, MUP drops the packet and counts the drop reason 28 `ROUTER_UNKNOWN`. The peer then sends a new handshake, and the router finds its group.
+- A group without a `listen` sends the router port to its MUP servers, as its listen port.
+- The wire protocol does not change, and the MUP servers need no update.
+
+### Limits of the router
+
+- A group needs a `listen`, a router entry, or both. The daemon does not start without one of them.
+- A `server` name is 1 to 31 lowercase letters, digits, or hyphens. It starts with a letter or a digit.
+- A client has at most 8 groups and router bridges together.
+- The `listen` addresses of two groups must not overlap, and no `listen` can overlap the router `listen`. A port on every local address overlaps the same port on one address.
+- Each router entry names a group of the client or a router bridge target. Each group has one entry at most. Two entries cannot have the same key.
+- A group without a `listen` sends the router port in its frames. Two such groups must not use the same MUP server address. A MUP server knows one group for each listen port of a client.
+- Each router entry needs a `key`, and the router needs at least one entry.
+
+### Router bridge
+
+A router bridge is a router entry that sends its peers straight to a WireGuard endpoint. It uses no MUP paths and no MUP server. The endpoint can run on the client host or on another host. The client changes the addresses of each packet in BPF, which is NAT. This entry is the router bridge. It is not the MUP bridge role that the [Bridges](#bridges) section describes.
+
+A router bridge has a `bridge` key with an IPv4 `IP:PORT` in place of a `server` name. It also needs the `key` of the WireGuard server that runs at the target. Get it with `mupctl hash-key`, as above.
+
+```yaml
+client:
+  advertise: 192.0.2.10
+  servers:
+    - server: alpha
+      mode: failover
+      routes:
+        - 203.0.113.5:5000/udp
+router:
+  listen: 51820
+  servers:
+    - server: alpha
+      key: h1:BASE64_OF_THE_HASH
+    - bridge: 127.0.0.1:51830
+      key: h1:BASE64_OF_THE_HASH
+```
+
+Here a handshake with the mac1 of the first key goes to `alpha` over its MUP paths. A handshake with the mac1 of the second key goes to the WireGuard that listens on 127.0.0.1:51830.
+
+How the NAT works:
+
+- The target sees the source address of the route to it. For a loopback target, this is 127.0.0.1.
+- The target sees the source port 61440 plus the peer token. Tokens run from 1 to 4095, so the ports run from 61441 to 65535. Each peer has its own port.
+- The packet keeps its WireGuard bytes. The client writes no MUP token into it.
+- The peer sees every reply from the router listen address.
+- A reply from the target to a port with no known peer is dropped. MUP counts the drop reason 14 `ROUTE_MISS`.
+
+Rules for a router bridge:
+
+- A local WireGuard must listen on its own port, such as 51830. It must not use the router port. The client can bind the router port for its control frames.
+- Keep the ports 61441 to 65535 out of `net.ipv4.ip_local_port_range` on the client host. A local program that uses one of these ports can then not clash with a peer.
+- An entry has one of `server` and `bridge`.
+- A router bridge needs an IPv4 target, not 0.0.0.0, and a port from 1 to 65535.
+- Two router bridges cannot have the same target. No two router entries can have the same key.
+- Servers and router bridges together count toward the limit of 8. The servers take the first IDs, and the router bridges take the next IDs.
+- The client still needs at least one server with routes.
+- A router bridge has no registration, paths, or health.
+
+mupctl and the API call a router bridge `bridge IP:PORT`, for example `bridge 127.0.0.1:51830`. `mupctl status` and `mupctl groups` show the router bridges in a table with the columns NAME, TARGET, SOURCE, and PEERS. The source is the address that the client sends from. A peer on a router bridge shows this name as its server. The flag `--server` does not accept a router bridge, because a router bridge has no paths or modes.
 
 ## Docker Compose
 
@@ -520,19 +644,20 @@ The command `mup --config FILE` reads a [configuration file](#configuration-file
 ```text
 mup client -p LISTEN_PORT -u "SERVER_IP[%IFACE]:PORT[-LAST]/udp|icmp [via RETURN_IP] [src FIRST-LAST] [bw RATE [per-member]]" [-u ...] -s CLIENT_IP
            [-r RETURN_IP] [--mode failover|balancer|repeater] [--tolerance PERCENT] [--prefer latency|order]
-           [--control-socket PATH]
+           [--name NAME] [--control-socket PATH]
 mup client -p LISTEN_PORT --ingress "SERVER_IP[%IFACE]:PORT[-LAST]/udp|icmp [via RETURN_IP] [src FIRST-LAST] [bw RATE [per-member]]" [--ingress ...]
            --egress "SERVER_IP:PORT/udp|icmp [via RETURN_IP] [src FIRST-LAST] [bw RATE [per-member]] [bridge BRIDGE_IP]" [--egress ...] -s CLIENT_IP
            [--ingress-bridge "BRIDGE_IP[%IFACE]:PORT[-LAST]/udp|icmp [src FIRST-LAST] [bw RATE [per-member]]"] [--ingress-bridge ...]
            [--egress-bridge "BRIDGE_IP:PORT/udp|icmp [via RETURN_IP] [src FIRST-LAST] [bw RATE [per-member]]"] [--egress-bridge ...]
            [--ingress-mode MODE] [--egress-mode MODE]
            [--ingress-tolerance PERCENT] [--ingress-prefer latency|order]
-           [--egress-tolerance PERCENT] [--egress-prefer latency|order] [--control-socket PATH]
+           [--egress-tolerance PERCENT] [--egress-prefer latency|order] [--name NAME] [--control-socket PATH]
 ```
 
 | Flag | Value | Meaning |
 | --- | --- | --- |
 | `-p` | port | The UDP port where the client receives WireGuard packets from the peers. |
+| `--name` | name | Optional. The name of the one group that the flags make. The default is `default`. The flags have no router, so use a configuration file for that. |
 | `-u` | `SERVER_IP[%IFACE]:PORT/udp` or `/icmp`, then optionally `via RETURN_IP` | One path to a server. Repeat the flag for up to 8 paths. The optional `%IFACE` binds the path to one interface. The optional `via RETURN_IP` sets the return IP of the path. `PORT` can be a range `FIRST-LAST`, see [Server port ranges](#server-port-ranges). The optional `src FIRST-LAST` sets the [source range](#source-range). The optional `bw RATE`, and `per-member` after it, sets the [bandwidth limit](#bandwidth-limit). |
 | `-s` | IPv4 | The advertised IP. It must be an address of the client host, and no other active client of the server can use it. |
 | `-r` | IPv4 | Optional. The return IP of each `-u` path without its own `via`. On UDP paths, it is the spoofed source of replies. On ICMP paths, it is the reflector host. |
@@ -575,12 +700,12 @@ mup bridge -s SERVER_IP -p PORT[-LAST] [-a CIDR] [-a ...] [--control-socket PATH
 
 ## mupctl
 
-`mupctl` talks to a running daemon over its control socket. It works in the style of kubectl. It shows the health of the paths, the connected peers, and the drop counters. On a client, it also adds and removes paths and changes the path mode of a group.
+`mupctl` talks to a running daemon over its control socket. It works in the style of kubectl. It shows the health of the paths, the connected peers, and the drop counters. On a client, it also adds and removes paths and changes the path mode of a group. The command `mupctl hash-key` needs no daemon.
 
 | Command | Role | What it does |
 | --- | --- | --- |
 | `mupctl status` | all | Shows an overview. A client lists its groups and paths, and a server lists its clients. A bridge shows its server and the packets that it sent in each direction. A bridge with more than one entry shows a table with the columns SERVER, PORT and ALLOW, with one row for each entry. The packet counters and the drop counters are for the whole bridge. |
-| `mupctl groups` | client | Lists the groups with their mode, healthy paths, and peers. |
+| `mupctl groups` | client | Lists the groups with their name (SERVER), listen address, mode, healthy paths, and peers. The LISTEN column shows the own listen address of the group, `router` for the router listener, or both. |
 | `mupctl paths` | client | Lists the paths with their server port, return IP, state, the age of the last answer, round-trip time, and loss. With `-o wide`, it also shows the port range, the source range (SRC), the priority, and the missed ACKs. It also shows the average RTT, the jitter, the data loss, the probe loss, the bandwidth limit, and the rate. |
 | `mupctl members` | both | Lists the pool members of ingress paths on a client and egress paths on a server, with their state, RTT, jitter, and probe loss. See [Path measurement](#path-measurement). |
 | `mupctl peers` | both | Lists the WireGuard peers of a client, or the peer routes of a server. |
@@ -591,6 +716,7 @@ mup bridge -s SERVER_IP -p PORT[-LAST] [-a CIDR] [-a ...] [--control-socket PATH
 | `mupctl add path SERVER[%IFACE]:PORT[-LAST]/udp [via RETURN_IP]` | client | Adds a path to a group. The value uses the form of the `-u` flag. |
 | `mupctl delete path ID` | client | Removes a path. |
 | `mupctl set mode repeater` | client | Changes the path mode of a group to `failover`, `balancer`, or `repeater`. |
+| `mupctl hash-key PUBLIC_KEY` | none | Prints the `h1:` router key of the WireGuard public key. It needs no daemon. See [Servers and the router](#servers-and-the-router). |
 | `mupctl add path --egress SERVER:PORT/udp [via RETURN_IP]` | client | Adds an egress path to a group with separate egress paths. `delete path --egress ID` removes one, and `set mode --egress MODE` changes the egress mode. |
 | `mupctl add path --bridge BRIDGE:PORT/udp` | client | Adds an ingress path through a bridge. With `--egress`, it adds an egress path through a bridge, and `via RETURN_IP` makes the server spoof the wrapper. `delete path` removes either one. |
 | `mupctl add path --egress "SERVER:PORT/udp via RETURN_IP bridge BRIDGE"` | client | Adds an egress path where the bridge spoofs the reply. |
@@ -607,24 +733,24 @@ Peers:    3
 Tokens:   3/4095
 Drops:    37 (NO_PATH 30, WG_LENGTH 7)
 
-GROUP   MODE       PATHS         PEERS
-51820   failover   2/2 healthy   2
-51821   repeater   0/1 healthy   1
+SERVER   LISTEN           MODE       PATHS         PEERS
+alpha    51820            failover   2/2 healthy   2
+beta     51821, router    repeater   0/1 healthy   1
 
-ID   GROUP   SERVER               TRANSPORT   VIA       INTERFACE   STATE       SEEN        RTT       LOSS
-0    51820   203.0.113.5:5000     udp         -         eth0        active      4s ago      12.3ms    0.0%
-1    51820   203.0.113.6:5000     icmp        -         eth1        standby     7s ago      18.7ms    0.4%
-2    51821   198.51.100.20:6000   udp         1.1.1.1   eth2        unhealthy   2m10s ago   64.1ms    -
+ID   SERVER   ADDRESS              TRANSPORT   VIA           INTERFACE   STATE       SEEN        RTT       LOSS
+0    alpha    203.0.113.5:5000     udp         -             eth0        active      4s ago      12.3ms    0.0%
+1    alpha    203.0.113.6:5000     icmp        -             eth1        standby     7s ago      18.7ms    0.4%
+2    beta     198.51.100.20:6000   udp         198.18.18.1   eth2        unhealthy   2m10s ago   64.1ms    -
 ```
 
 The STATE column joins the health of a path and its use. A healthy path is `active` while its group sends traffic on it, and `standby` while it waits. In failover mode, only the first healthy path of the group is active. The SEEN column shows the age of the last answer of the server. The RTT column shows the time from a REGISTER to its ACK. For an egress path, the time starts with a REGISTER on the active ingress path of the group. It ends when the ACK arrives on that egress path. The LOSS column is described in [Path measurement](#path-measurement).
 
 ```text
 $ sudo mupctl peers
-TOKEN   PEER                  LOCAL              INTERFACE   IDLE
-1       198.51.100.44:41000   192.0.2.10:51820   eth0        2s
-2       198.51.100.45:39112   192.0.2.10:51820   eth0        14s
-3       203.0.113.90:51820    192.0.2.10:51821   eth0        1m35s
+TOKEN   SERVER   PEER                  LOCAL              INTERFACE   IDLE
+1       alpha    198.51.100.44:41000   192.0.2.10:51820   eth0        2s
+2       alpha    198.51.100.45:39112   192.0.2.10:51820   eth0        14s
+3       beta     203.0.113.90:51820    192.0.2.10:51821   eth0        1m35s
 ```
 
 A peer counts as connected until it is idle for 180 seconds. Then its route expires.
@@ -637,7 +763,7 @@ These flags work with every command:
 
 Each list command also works after `get`, for example `mupctl get paths`, as in earlier versions.
 - `--socket PATH` selects the daemon. Without it, `mupctl` uses `$MUP_SOCKET`, then the one default socket that exists.
-- `--group LISTEN_PORT` selects the group for `add path` and `set mode`. A client with one group does not need it.
+- `--server NAME` selects the group for `add path` and `set mode`. A client with one group does not need it.
 
 These rules apply to path changes:
 
@@ -688,7 +814,7 @@ On a server, `mupctl get clients -o wide` adds the loss and the average RTT to e
 | --- | --- |
 | CLIENT | The advertised IP of the client. Only on a server. |
 | PATH | The path, as `ingress 4` or `egress 2`. |
-| GROUP | The listen port of the group. |
+| SERVER | The name of the group. |
 | MEMBER | The address of the pool member. |
 | STATE | `healthy` or `unhealthy`. |
 | RTT | The average RTT of the member. |
@@ -737,7 +863,8 @@ The client decides for the ingress paths. A group without separate directions us
 client:
   advertise: 192.0.2.10
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       ingress:
         mode: failover
         tolerance: 5%
@@ -841,6 +968,7 @@ MUP has no authentication of its own. A host can spoof the source address of a r
 
 - IPv4 only, with no IPv4 options and no fragments.
 - Up to 8 paths, up to 8 egress paths, and up to 4095 peers per client, shared by all of its groups. The bridges of a direction count as its paths.
+- Up to 8 groups per client. A group needs a `listen`, a router entry, or both.
 - Up to 8 entries per bridge. The port ranges of the entries must not overlap.
 - A reply on an egress bridge is 20 bytes larger between the server and the bridge. At a path MTU of 1500, it needs a WireGuard MTU of 1420 or less.
 - Up to 1024 peers from one source IP on a client.
@@ -851,6 +979,6 @@ MUP has no authentication of its own. A host can spoof the source address of a r
 - On an ICMP route with `via`, the server reaches the `via` host only through the interface that faces the client.
 - A path with a source range needs a server of v0.5.1 or later, except a UDP ingress path. A client behind NAT cannot use a source range.
 - An ICMP packet from a local socket with a partial checksum cannot carry the path tag. On a path with a range, it keeps the fixed identifier.
-- A client binds a UDP control socket to its advertised IP and each listen port. If another program holds that port, the client does not start.
+- A client binds a UDP control socket to its advertised IP and each listen port, and to the router port. If another program holds that port, the client does not start.
 - MUP attaches only to the interfaces that are ingress at start. After you add an interface, restart MUP.
 - MUP supports only interfaces with an Ethernet header, and the loopback interface. A path over a PPP, tun, WireGuard, or raw-IP modem interface fails at start.

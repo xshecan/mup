@@ -256,7 +256,7 @@ func TestTheSourceRangeFollowsTheRuntimePathChanges(t *testing.T) {
 		t.Fatalf("start registration 0 = %#v", registration.path)
 	}
 
-	added, err := fixture.controller.AddPath("198.51.100.4%eth4:5000/icmp src 40000-40009", 0)
+	added, err := fixture.controller.AddPath("198.51.100.4%eth4:5000/icmp src 40000-40009", "")
 	if err != nil {
 		t.Fatalf("AddPath: %v", err)
 	}
@@ -276,7 +276,7 @@ func TestTheSourceRangeFollowsTheRuntimePathChanges(t *testing.T) {
 		t.Fatalf("the removed slot keeps %#v", fixture.dataplane.paths[added.ID])
 	}
 	// The next path in the slot has no range.
-	reused, err := fixture.controller.AddPath("198.51.100.4%eth4:5001/udp", 0)
+	reused, err := fixture.controller.AddPath("198.51.100.4%eth4:5001/udp", "")
 	if err != nil {
 		t.Fatalf("AddPath: %v", err)
 	}
@@ -303,7 +303,7 @@ func TestAddBridgeRefusesAnICMPBridgeWithASourceRange(t *testing.T) {
 	t.Parallel()
 
 	fixture := newSplitFixture(t)
-	if _, err := fixture.controller.AddBridge("198.51.100.4:9600/icmp src 1000-2000", 51820); statusOf(err) != http.StatusBadRequest {
+	if _, err := fixture.controller.AddBridge("198.51.100.4:9600/icmp src 1000-2000", "alpha"); statusOf(err) != http.StatusBadRequest {
 		t.Fatalf("AddBridge error = %v, want bad request", err)
 	}
 }
@@ -313,7 +313,7 @@ func TestTheSourceRangeFollowsTheRuntimeEgressPathChanges(t *testing.T) {
 
 	fixture := newSplitFixture(t)
 	controller := fixture.controller
-	added, err := controller.AddEgressPath("198.51.100.1:9400/icmp src 30000-30099", 51820)
+	added, err := controller.AddEgressPath("198.51.100.1:9400/icmp src 30000-30099", "alpha")
 	if err != nil {
 		t.Fatalf("AddEgressPath: %v", err)
 	}

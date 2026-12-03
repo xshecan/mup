@@ -134,7 +134,8 @@ func startBandwidthNetwork(t *testing.T, binaryPath, prefix string, ingress, egr
   advertise: %s
   control_socket: %s
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       ingress:
         mode: failover
         routes: %s

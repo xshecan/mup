@@ -36,7 +36,8 @@ func ingressReflectClientCollection(t *testing.T, transport protocol.TransportID
 	}
 	advertised := mustTestWord(t, ingressAdvertised)
 	put("client_config", uint32(0), mupClientConfigV1{InstanceNonce: 7, AdvertisedIp: advertised})
-	put("path_groups", uint16(51820), mupPathGroupV1{Mode: 0, PathMask: 1})
+	put("path_groups", uint32(0), mupPathGroupV1{Mode: 0, PathMask: 1})
+	putTestListener(t, collection, 51820, 0)
 	put("path_config", uint32(0), mupPathConfigV1{
 		DestinationIp: mustTestWord(t, ingressServer), SourceIp: advertised,
 		Ifindex: 1, ServerPort: 9000, Transport: uint8(transport),

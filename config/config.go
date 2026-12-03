@@ -250,8 +250,10 @@ func ParseBalance(raw string) (Balance, error) {
 
 // App is the configuration of one daemon. Exactly one of Client, Server, and
 // a bridge is set. A bridge is either the one entry of Bridge or the list of
-// Bridges.
+// Bridges. Router is the shared listener of the client, where the mac1 key of
+// a server picks the server of a WireGuard peer. It needs a client.
 type App struct {
+	Router  *Router  `yaml:"router"`
 	Client  *Client  `yaml:"client"`
 	Server  *Server  `yaml:"server"`
 	Bridge  *Bridge  `yaml:"bridge"`
@@ -295,9 +297,12 @@ func (a App) Validate() error {
 	if roles != 1 {
 		return errors.New("the configuration must have exactly one of client, server, and bridge")
 	}
+	if a.Router != nil && a.Client == nil {
+		return errors.New("router needs a client")
+	}
 	switch {
 	case a.Client != nil:
-		return a.Client.Validate()
+		return a.Client.ValidateWithRouter(a.Router)
 	case a.Server != nil:
 		return a.Server.Validate()
 	case a.Bridge != nil:
@@ -337,17 +342,21 @@ type Client struct {
 	Groups        []Group    `yaml:"servers"`
 }
 
-// Group is the set of servers for the peers of one listen port. All servers of
-// a group forward to the same WireGuard target, because a WireGuard handshake
-// fails against another identity. The configuration file calls a group a
-// server and its paths routes.
+// Group is the set of servers for the peers of one WireGuard target. All
+// servers of a group forward to the same WireGuard target, because a WireGuard
+// handshake fails against another identity. The configuration file calls a
+// group a server and its paths routes. Name names the group, and its ID (the
+// node ID of the dataplane) is its index in the configuration. The peers of
+// the group send to Listen, to the router listener when the group has a router
+// entry, or to both. A zero Listen port means no listen of its own.
 //
 // Paths and Mode are the ingress paths and the ingress mode. A group without egress
 // paths sends each reply back on the path of the latest ingress packet. A
 // group with egress paths lets the server pick the egress path of each reply with
 // EgressMode, so the two directions use separate paths.
 type Group struct {
-	ListenPort  uint16
+	Name        string
+	Listen      Listen
 	Mode        Mode
 	Paths       []Path
 	EgressMode  Mode
@@ -451,18 +460,19 @@ func (g Group) Split() bool {
 // separate ingress paths and egress paths.
 func (g *Group) UnmarshalYAML(unmarshal func(any) error) error {
 	var raw struct {
-		ListenPort uint16     `yaml:"port"`
-		Mode       *Mode      `yaml:"mode"`
-		Tolerance  *Tolerance `yaml:"tolerance"`
-		Prefer     *Prefer    `yaml:"prefer"`
-		Paths      []Path     `yaml:"routes"`
-		Ingress    *Direction `yaml:"ingress"`
-		Egress     *Direction `yaml:"egress"`
+		Name      string     `yaml:"server"`
+		Listen    Listen     `yaml:"listen"`
+		Mode      *Mode      `yaml:"mode"`
+		Tolerance *Tolerance `yaml:"tolerance"`
+		Prefer    *Prefer    `yaml:"prefer"`
+		Paths     []Path     `yaml:"routes"`
+		Ingress   *Direction `yaml:"ingress"`
+		Egress    *Direction `yaml:"egress"`
 	}
 	if err := unmarshal(&raw); err != nil {
 		return err
 	}
-	*g = Group{ListenPort: raw.ListenPort, Paths: raw.Paths}
+	*g = Group{Name: raw.Name, Listen: raw.Listen, Paths: raw.Paths}
 	if raw.Mode != nil {
 		g.Mode = *raw.Mode
 	}
@@ -476,13 +486,13 @@ func (g *Group) UnmarshalYAML(unmarshal func(any) error) error {
 		return nil
 	}
 	if raw.Mode != nil || raw.Tolerance != nil || raw.Prefer != nil || len(raw.Paths) > 0 {
-		return fmt.Errorf("server %d: use mode, tolerance, prefer and routes, or ingress and egress, not both", raw.ListenPort)
+		return fmt.Errorf("server %s: use mode, tolerance, prefer and routes, or ingress and egress, not both", raw.Name)
 	}
 	if raw.Ingress == nil || raw.Egress == nil {
-		return fmt.Errorf("server %d: ingress and egress go together", raw.ListenPort)
+		return fmt.Errorf("server %s: ingress and egress go together", raw.Name)
 	}
 	if len(raw.Egress.Paths)+len(raw.Egress.Bridges) == 0 {
-		return fmt.Errorf("server %d: egress requires at least one route or bridge", raw.ListenPort)
+		return fmt.Errorf("server %s: egress requires at least one route or bridge", raw.Name)
 	}
 	g.Mode = raw.Ingress.Mode
 	g.Tolerance = raw.Ingress.Tolerance
@@ -493,7 +503,7 @@ func (g *Group) UnmarshalYAML(unmarshal func(any) error) error {
 	g.EgressMode = raw.Egress.Mode
 	egress, err := raw.Egress.allEgress()
 	if err != nil {
-		return fmt.Errorf("server %d: %w", raw.ListenPort, err)
+		return fmt.Errorf("server %s: %w", raw.Name, err)
 	}
 	g.EgressPaths = egress
 	return nil
@@ -507,38 +517,42 @@ func (c *Client) UnmarshalYAML(unmarshal func(any) error) error {
 	return unmarshal((*client)(c))
 }
 
+// Validate checks a client without router entries, as in the flag mode.
 func (c Client) Validate() error {
+	return c.ValidateWithRouter(nil)
+}
+
+// ValidateWithRouter checks a client and its router, which may be nil.
+func (c Client) ValidateWithRouter(router *Router) error {
 	if !isNonzeroIPv4(c.AdvertisedIP) {
 		return errors.New("client advertised IP must be a nonzero IPv4 address")
 	}
 	if len(c.Groups) == 0 {
 		return errors.New("client requires at least one server")
 	}
-	listenPorts := make(map[uint16]struct{}, len(c.Groups))
+	if err := c.validateServers(router); err != nil {
+		return err
+	}
 	type groupPath struct {
-		path       Path
-		listenPort uint16
+		path Path
+		node int
 	}
 	var seen []groupPath
 	var egresses []Path
-	for _, group := range c.Groups {
+	for index, group := range c.Groups {
 		if err := group.validate(); err != nil {
 			return err
 		}
-		if _, exists := listenPorts[group.ListenPort]; exists {
-			return fmt.Errorf("duplicate server for listen port %d", group.ListenPort)
-		}
-		listenPorts[group.ListenPort] = struct{}{}
 		for _, path := range group.Paths {
 			for _, earlier := range seen {
 				if earlier.path.SameRoute(path) {
 					return fmt.Errorf("client routes %s and %s share a server port", earlier.path, path)
 				}
-				if earlier.listenPort != group.ListenPort && earlier.path.SharesServerPort(path) {
-					return fmt.Errorf("%s and %s are in the servers of listen ports %d and %d, but an address and port can serve one listen port", earlier.path, path, earlier.listenPort, group.ListenPort)
+				if earlier.node != index && earlier.path.SharesServerPort(path) {
+					return fmt.Errorf("%s and %s are in the servers %s and %s, but an address and port can serve one of them", earlier.path, path, c.Groups[earlier.node].Name, group.Name)
 				}
 			}
-			seen = append(seen, groupPath{path: path, listenPort: group.ListenPort})
+			seen = append(seen, groupPath{path: path, node: index})
 		}
 		for _, egress := range group.EgressPaths {
 			for _, earlier := range egresses {
@@ -562,67 +576,64 @@ func (c Client) Validate() error {
 }
 
 func (g Group) validate() error {
-	if g.ListenPort == 0 {
-		return errors.New("server listen port must be between 1 and 65535")
-	}
 	if g.Mode > ModeRepeater {
-		return fmt.Errorf("server %d: invalid mode %d", g.ListenPort, uint8(g.Mode))
+		return fmt.Errorf("server %s: invalid mode %d", g.Name, uint8(g.Mode))
 	}
 	if g.Prefer > PreferLatency {
-		return fmt.Errorf("server %d: invalid prefer %d", g.ListenPort, uint8(g.Prefer))
+		return fmt.Errorf("server %s: invalid prefer %d", g.Name, uint8(g.Prefer))
 	}
 	if g.EgressPrefer > PreferLatency {
-		return fmt.Errorf("server %d: invalid egress prefer %d", g.ListenPort, uint8(g.EgressPrefer))
+		return fmt.Errorf("server %s: invalid egress prefer %d", g.Name, uint8(g.EgressPrefer))
 	}
 	if g.Tolerance > MaxTolerance {
-		return fmt.Errorf("server %d: invalid tolerance %d", g.ListenPort, uint16(g.Tolerance))
+		return fmt.Errorf("server %s: invalid tolerance %d", g.Name, uint16(g.Tolerance))
 	}
 	if g.EgressTolerance > MaxTolerance {
-		return fmt.Errorf("server %d: invalid egress tolerance %d", g.ListenPort, uint16(g.EgressTolerance))
+		return fmt.Errorf("server %s: invalid egress tolerance %d", g.Name, uint16(g.EgressTolerance))
 	}
 	if g.Prefer == PreferLatency && g.Mode != ModeFailover {
-		return fmt.Errorf("server %d: prefer latency needs the failover mode, not %s", g.ListenPort, g.Mode)
+		return fmt.Errorf("server %s: prefer latency needs the failover mode, not %s", g.Name, g.Mode)
 	}
 	if g.EgressPrefer == PreferLatency && g.EgressMode != ModeFailover {
-		return fmt.Errorf("server %d: egress prefer latency needs the failover mode, not %s", g.ListenPort, g.EgressMode)
+		return fmt.Errorf("server %s: egress prefer latency needs the failover mode, not %s", g.Name, g.EgressMode)
 	}
 	if !g.Split() && (g.EgressTolerance != 0 || g.EgressPrefer != PreferOrder) {
-		return fmt.Errorf("server %d: the egress settings need a group with ingress and egress", g.ListenPort)
+		return fmt.Errorf("server %s: the egress settings need a group with ingress and egress", g.Name)
 	}
 	if len(g.Paths) == 0 {
-		return fmt.Errorf("server %d: requires at least one route", g.ListenPort)
+		return fmt.Errorf("server %s: requires at least one route", g.Name)
 	}
 	for index, path := range g.Paths {
 		if err := path.validate(); err != nil {
-			return fmt.Errorf("server %d: route %d: %w", g.ListenPort, index, err)
+			return fmt.Errorf("server %s: route %d: %w", g.Name, index, err)
 		}
 		if path.Bridge && !g.Split() {
-			return fmt.Errorf("server %d: route %d: a bridge needs a group with ingress and egress", g.ListenPort, index)
+			return fmt.Errorf("server %s: route %d: a bridge needs a group with ingress and egress", g.Name, index)
 		}
 		if path.Bridge && path.ReturnIP.IsValid() {
-			return fmt.Errorf("server %d: ingress route %d: an ingress bridge has no via, because it passes the client packets on to the server", g.ListenPort, index)
+			return fmt.Errorf("server %s: ingress route %d: an ingress bridge has no via, because it passes the client packets on to the server", g.Name, index)
 		}
 		if path.ProxyBridge.IsValid() {
 			if path.Bridge {
-				return fmt.Errorf("server %d: route %d: a route is a bridge or a bridge reflect, not both", g.ListenPort, index)
+				return fmt.Errorf("server %s: route %d: a route is a bridge or a bridge reflect, not both", g.Name, index)
 			}
 			if !g.Split() {
-				return fmt.Errorf("server %d: route %d: a bridge reflect needs a group with ingress and egress", g.ListenPort, index)
+				return fmt.Errorf("server %s: route %d: a bridge reflect needs a group with ingress and egress", g.Name, index)
 			}
 			if !path.ReturnIP.IsValid() {
-				return fmt.Errorf("server %d: route %d: a bridge reflect needs a via, because the bridge emits the reflected ingress", g.ListenPort, index)
+				return fmt.Errorf("server %s: route %d: a bridge reflect needs a via, because the bridge emits the reflected ingress", g.Name, index)
 			}
 		}
 		if path.Bridge && path.HasSrc() && path.Transport == protocol.TransportICMP {
-			return fmt.Errorf("server %d: ingress route %d: an ICMP ingress bridge has no source range, because the bridge finds its entry by the identifier", g.ListenPort, index)
+			return fmt.Errorf("server %s: ingress route %d: an ICMP ingress bridge has no source range, because the bridge finds its entry by the identifier", g.Name, index)
 		}
 	}
 	if g.EgressMode > ModeRepeater {
-		return fmt.Errorf("server %d: invalid egress mode %d", g.ListenPort, uint8(g.EgressMode))
+		return fmt.Errorf("server %s: invalid egress mode %d", g.Name, uint8(g.EgressMode))
 	}
 	for index, path := range g.EgressPaths {
 		if err := path.ValidateEgress(); err != nil {
-			return fmt.Errorf("server %d: egress route %d: %w", g.ListenPort, index, err)
+			return fmt.Errorf("server %s: egress route %d: %w", g.Name, index, err)
 		}
 	}
 	return nil

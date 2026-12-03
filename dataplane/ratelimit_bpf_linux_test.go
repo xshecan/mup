@@ -57,7 +57,8 @@ func limitClientCollection(t *testing.T, mode uint8, priorities map[uint32]uint8
 		})
 	}
 	putMapEntry(t, collection, "client_config", uint32(0), mupClientConfigV1{InstanceNonce: 7, AdvertisedIp: advertised})
-	putMapEntry(t, collection, "path_groups", uint16(51820), mupPathGroupV1{Mode: mode, PathMask: mask})
+	putMapEntry(t, collection, "path_groups", uint32(0), mupPathGroupV1{Mode: mode, PathMask: mask})
+	putTestListener(t, collection, 51820, 0)
 	putMapEntry(t, collection, "path_state", uint32(0), mupPathStateV1{HealthyMask: uint32(mask)})
 	for token := range uint32(tokens) {
 		if err := collection.Maps["free_peer_tokens"].Update(nil, token+1, ebpf.UpdateAny); err != nil {

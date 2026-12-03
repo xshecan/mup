@@ -56,6 +56,10 @@ func printStatus(w io.Writer, status api.Status, clients []api.RegisteredClient,
 		_ = fields.Flush()
 		_, _ = fmt.Fprintln(w)
 		printGroups(w, client.Groups)
+		if len(client.RouterBridges) > 0 {
+			_, _ = fmt.Fprintln(w)
+			printRouterBridges(w, client.RouterBridges)
+		}
 		_, _ = fmt.Fprintln(w)
 		printPaths(w, client.Paths, wide, now)
 	case status.Server != nil:
@@ -160,13 +164,14 @@ func printGroups(w io.Writer, groups []api.Group) {
 	}
 	table := newTable(w)
 	if split {
-		row(table, "GROUP", "MODE", "PATHS", "EGRESS MODE", "EGRESS PATHS", "PEERS")
+		row(table, "SERVER", "LISTEN", "MODE", "PATHS", "EGRESS MODE", "EGRESS PATHS", "PEERS")
 	} else {
-		row(table, "GROUP", "MODE", "PATHS", "PEERS")
+		row(table, "SERVER", "LISTEN", "MODE", "PATHS", "PEERS")
 	}
 	for _, group := range groups {
 		cells := []string{
-			strconv.Itoa(int(group.ListenPort)),
+			orDash(group.Server),
+			listenText(group),
 			modeText(group.Mode, group.Prefer, group.TolerancePercent),
 			fmt.Sprintf("%d/%d healthy", group.HealthyPaths, group.Paths),
 		}
@@ -180,6 +185,30 @@ func printGroups(w io.Writer, groups []api.Group) {
 		row(table, append(cells, strconv.Itoa(group.Peers))...)
 	}
 	_ = table.Flush()
+}
+
+// printRouterBridges shows the router bridges of a client, which send their
+// peers straight to a WireGuard target.
+func printRouterBridges(w io.Writer, bridges []api.RouterBridge) {
+	table := newTable(w)
+	row(table, "NAME", "TARGET", "SOURCE", "PEERS")
+	for _, bridge := range bridges {
+		row(table, bridge.Name, bridge.Target, orDash(bridge.Source), strconv.Itoa(bridge.Peers))
+	}
+	_ = table.Flush()
+}
+
+// listenText shows where the peers of a group arrive: its own listen
+// address, "router" for the router listener, or both.
+func listenText(group api.Group) string {
+	var parts []string
+	if group.Listen != "" {
+		parts = append(parts, group.Listen)
+	}
+	if group.Router {
+		parts = append(parts, "router")
+	}
+	return orDash(strings.Join(parts, ", "))
 }
 
 // modeText shows a mode with its settings in brackets: "failover (latency,
@@ -216,12 +245,14 @@ func printPaths(w io.Writer, paths []api.Path, wide bool, now time.Time) {
 	// when the group sends on it, and standby when it waits. SEEN is the age of
 	// the latest answer of the server: the ACK of an ingress path, or the probe
 	// of an egress path.
-	header := []string{"ID", "GROUP", "SERVER", "TRANSPORT", "VIA", "INTERFACE", "STATE", "SEEN", "RTT", "LOSS"}
+	// SERVER is the server entry of the group of a path, and ADDRESS is the
+	// address and the port of its mup server.
+	header := []string{"ID", "SERVER", "ADDRESS", "TRANSPORT", "VIA", "INTERFACE", "STATE", "SEEN", "RTT", "LOSS"}
 	if split {
-		header = []string{"ID", "PATH", "GROUP", "SERVER", "TRANSPORT", "VIA", "INTERFACE", "STATE", "SEEN", "RTT", "LOSS"}
+		header = []string{"ID", "PATH", "SERVER", "ADDRESS", "TRANSPORT", "VIA", "INTERFACE", "STATE", "SEEN", "RTT", "LOSS"}
 	}
 	if bridged {
-		// A bridge path shows the bridge address in the SERVER column. KIND
+		// A bridge path shows the bridge address in the ADDRESS column. KIND
 		// bridge-via marks an egress bridge whose via is on the leg from the
 		// server to the bridge. On a bridge, the via is the source that the
 		// bridge sends from.
@@ -260,7 +291,7 @@ func printPaths(w io.Writer, paths []api.Path, wide bool, now time.Time) {
 			cells = append(cells, kind)
 		}
 		cells = append(cells,
-			strconv.Itoa(int(path.ListenPort)),
+			orDash(path.ServerName),
 			fmt.Sprintf("%s:%d", path.Server, path.Port),
 			path.Transport,
 			orDash(path.ReturnIP),
@@ -295,10 +326,11 @@ func printPeers(w io.Writer, peers []api.Peer) {
 		return
 	}
 	table := newTable(w)
-	row(table, "TOKEN", "PEER", "LOCAL", "INTERFACE", "IDLE")
+	row(table, "TOKEN", "SERVER", "PEER", "LOCAL", "INTERFACE", "IDLE")
 	for _, peer := range peers {
 		row(table,
 			strconv.FormatUint(uint64(peer.Token), 10),
+			orDash(peer.Server),
 			peer.Address,
 			peer.Local,
 			orDash(peer.Interface),
@@ -665,8 +697,9 @@ func formatRate(bitsPerSecond float64) string {
 	return "-"
 }
 
-// printMembers lists the pool members of the paths. A server also names the
-// client of each member.
+// printMembers lists the pool members of the paths. A client names the server
+// entry of each member. A server names the client of each member, and its
+// group by the listen port of the client.
 func printMembers(w io.Writer, members []api.Member) {
 	if len(members) == 0 {
 		_, _ = fmt.Fprintln(w, "No members found.")
@@ -676,16 +709,19 @@ func printMembers(w io.Writer, members []api.Member) {
 	for _, member := range members {
 		withClient = withClient || member.Client != ""
 	}
-	header := []string{"PATH", "GROUP", "MEMBER", "STATE", "RTT", "JITTER", "LOSS"}
+	header := []string{"PATH", "SERVER", "MEMBER", "STATE", "RTT", "JITTER", "LOSS"}
 	if withClient {
-		header = slices.Insert(header, 0, "CLIENT")
+		header = []string{"CLIENT", "PATH", "LISTEN PORT", "MEMBER", "STATE", "RTT", "JITTER", "LOSS"}
 	}
 	table := newTable(w)
 	row(table, header...)
 	for _, member := range members {
-		group := "-"
-		if member.ListenPort != 0 {
-			group = strconv.Itoa(int(member.ListenPort))
+		group := orDash(member.Server)
+		if withClient {
+			group = "-"
+			if member.ListenPort != 0 {
+				group = strconv.Itoa(int(member.ListenPort))
+			}
 		}
 		cells := []string{
 			fmt.Sprintf("%s %d", member.Direction, member.PathID),

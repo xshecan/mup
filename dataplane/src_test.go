@@ -54,7 +54,7 @@ func srcClientSettings(paths []PathSettings, egresses []*EgressPathSettings) Cli
 	return ClientSettings{
 		InstanceNonce: 1,
 		AdvertisedIP:  netip.MustParseAddr("192.0.2.10"),
-		Groups:        []GroupSettings{{ListenPort: 51820, Mode: config.ModeFailover, PathMask: pathMask, DownMask: downMask}},
+		Groups:        []GroupSettings{{ID: 0, Mode: config.ModeFailover, PathMask: pathMask, DownMask: downMask}},
 		Paths:         paths,
 		EgressPaths:   egresses,
 	}

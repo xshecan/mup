@@ -137,9 +137,11 @@ func TestPrivilegedTwoTargets(t *testing.T) {
   advertise: 10.210.1.1
   control_socket: %s
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       routes: [10.210.1.2:5000/udp]
-    - port: 51821
+    - server: beta
+      listen: 51821
       routes: [10.210.5.2:6000/icmp]
 `, filepath.Join(directory, "mup.sock"))
 	if err := os.WriteFile(configuration, []byte(content), 0o600); err != nil {

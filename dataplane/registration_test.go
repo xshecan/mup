@@ -14,7 +14,7 @@ func TestEncodeRegistrationSettings(t *testing.T) {
 	key, value, pathKey, pathValue, err := encodeRegistrationSettings(RegistrationSettings{
 		AdvertisedIP:  netip.MustParseAddr("192.0.2.10"),
 		InstanceNonce: 99,
-		ReturnIP:      netip.MustParseAddr("1.1.1.1"),
+		ReturnIP:      netip.MustParseAddr("198.18.18.1"),
 		ListenPort:    51820,
 		PathCount:     2,
 		ExpiresAtNS:   123456,

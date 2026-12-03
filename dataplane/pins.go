@@ -22,7 +22,11 @@ package dataplane
 // up_reflect_cursor and reflector_cursor of the per-packet balance mode with
 // the flowlet maps up_reflect_flowlets and reflector_flowlets. A new map needs
 // no entry here, and reconcilePinGeneration removes the pins of the old maps
-// with the rest of the pins of an old build.
+// with the rest of the pins of an old build. v0.6.0 keyed path_groups by the
+// node ID instead of the listen port, and gave client_endpoint_by_token the
+// node of each endpoint. The client writes its groups at each start, and the
+// loader repairs the peer routes whose reverse entry is gone, so their peers
+// take new routes with their next packet.
 //
 // A pinned map that is not in this list must keep its layout, or the daemon
 // does not start over its old pin. TestChangedPinsAreRebuilt checks this
@@ -34,4 +38,5 @@ var rebuiltPins = []string{
 	"client_path_src", "client_down_src",
 	"client_path_counters", "server_path_counters",
 	"client_rate_buckets", "server_rate_buckets",
+	"path_groups", "client_endpoint_by_token",
 }

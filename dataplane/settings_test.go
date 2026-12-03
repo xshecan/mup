@@ -27,8 +27,8 @@ func testClientSettings() ClientSettings {
 		Generation:    7,
 		HealthyMask:   0b111,
 		Groups: []GroupSettings{
-			{ListenPort: 51820, Mode: config.ModeRepeater, PathMask: 0b011},
-			{ListenPort: 51821, Mode: config.ModeFailover, PathMask: 0b100},
+			{ID: 0, Mode: config.ModeRepeater, PathMask: 0b011},
+			{ID: 1, Mode: config.ModeFailover, PathMask: 0b100},
 		},
 		Paths: []PathSettings{
 			path("198.51.100.5", 5000, protocol.TransportICMP, 0),
@@ -51,11 +51,11 @@ func TestEncodeClientSettings(t *testing.T) {
 	if got := nativeIPv4Bytes(client.AdvertisedIp); got != [4]byte{192, 0, 2, 10} {
 		t.Fatalf("advertised IP bytes = %v", got)
 	}
-	first := groups[51820]
+	first := groups[0]
 	if first.Mode != uint8(config.ModeRepeater) || first.PathMask != 0b011 {
 		t.Fatalf("first group = %#v", first)
 	}
-	second := groups[51821]
+	second := groups[1]
 	if second.Mode != uint8(config.ModeFailover) || second.Flags != 0 || second.PathMask != 0b100 || second.ReturnIp != 0 {
 		t.Fatalf("second group = %#v", second)
 	}
@@ -70,14 +70,14 @@ func TestEncodeClientSettingsRejectsInvalidGroups(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]func(*ClientSettings){
-		"no groups":        func(s *ClientSettings) { s.Groups = nil },
-		"zero listen port": func(s *ClientSettings) { s.Groups[0].ListenPort = 0 },
-		"duplicate port":   func(s *ClientSettings) { s.Groups[1].ListenPort = s.Groups[0].ListenPort },
-		"invalid mode":     func(s *ClientSettings) { s.Groups[0].Mode = config.ModeRepeater + 1 },
-		"empty mask":       func(s *ClientSettings) { s.Groups[1].PathMask = 0 },
-		"shared path":      func(s *ClientSettings) { s.Groups[1].PathMask = 0b110 },
-		"path in no group": func(s *ClientSettings) { s.Groups[0].PathMask = 0b001 },
-		"unconfigured bit": func(s *ClientSettings) { s.Groups[1].PathMask = 0b1100 },
+		"no groups":         func(s *ClientSettings) { s.Groups = nil },
+		"node out of range": func(s *ClientSettings) { s.Groups[0].ID = MaxNodes },
+		"duplicate node":    func(s *ClientSettings) { s.Groups[1].ID = s.Groups[0].ID },
+		"invalid mode":      func(s *ClientSettings) { s.Groups[0].Mode = config.ModeRepeater + 1 },
+		"empty mask":        func(s *ClientSettings) { s.Groups[1].PathMask = 0 },
+		"shared path":       func(s *ClientSettings) { s.Groups[1].PathMask = 0b110 },
+		"path in no group":  func(s *ClientSettings) { s.Groups[0].PathMask = 0b001 },
+		"unconfigured bit":  func(s *ClientSettings) { s.Groups[1].PathMask = 0b1100 },
 	}
 	for name, change := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -94,7 +94,7 @@ func TestEncodeServerSettings(t *testing.T) {
 	t.Parallel()
 
 	encoded, ports, err := encodeServerSettings(ServerSettings{
-		Target:      netip.MustParseAddrPort("193.24.210.185:51820"),
+		Target:      netip.MustParseAddrPort("198.18.14.185:51820"),
 		SourceIP:    netip.MustParseAddr("192.0.2.5"),
 		Ifindex:     3,
 		ServerPorts: config.PortRange{First: 5000, Last: 6000},
@@ -108,7 +108,7 @@ func TestEncodeServerSettings(t *testing.T) {
 	if ports.First != 5000 || ports.Last != 6000 {
 		t.Fatalf("server ports = %#v", ports)
 	}
-	if got := nativeIPv4Bytes(encoded.TargetIp); got != [4]byte{193, 24, 210, 185} {
+	if got := nativeIPv4Bytes(encoded.TargetIp); got != [4]byte{198, 18, 14, 185} {
 		t.Fatalf("target IP bytes = %v", got)
 	}
 }
@@ -117,8 +117,8 @@ func TestEncodeTargetIngress(t *testing.T) {
 	t.Parallel()
 
 	settings := ServerSettings{
-		Target:         netip.MustParseAddrPort("160.119.74.6:51820"),
-		SourceIP:       netip.MustParseAddr("160.119.74.6"),
+		Target:         netip.MustParseAddrPort("198.18.3.6:51820"),
+		SourceIP:       netip.MustParseAddr("198.18.3.6"),
 		Ifindex:        2,
 		ServerPorts:    config.PortRange{First: 9000, Last: 9999},
 		IngressIfindex: 2,
@@ -136,7 +136,7 @@ func TestEncodeTargetIngress(t *testing.T) {
 		t.Fatalf("off state = %#v, %v, want the zero value", off, err)
 	}
 	remote := settings
-	remote.SourceIP = netip.MustParseAddr("160.119.74.7")
+	remote.SourceIP = netip.MustParseAddr("198.18.3.7")
 	if _, err := encodeTargetIngress(remote); err == nil {
 		t.Fatal("ingress delivery to a target on another host was accepted")
 	}

@@ -60,7 +60,7 @@ func (r *Runtime) SetIngressReflect(slot int, members []netip.Addr, perPacket bo
 	return applyIngressReflectMembers(r.objects.UpReflectMembers, slot, members, perPacket)
 }
 
-// SetGroup writes the mode and the path mask of one group.
+// SetGroup writes the mode and the path mask of the group of one node.
 func (r *Runtime) SetGroup(group GroupSettings) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

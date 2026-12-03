@@ -117,7 +117,8 @@ func TestPrivilegedToleranceMovesTheData(t *testing.T) {
   advertise: %[1]s
   control_socket: %[2]s
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       ingress:
         mode: failover
         tolerance: 5%%
@@ -352,7 +353,8 @@ func runLatencyChoice(t *testing.T, binaryPath, prefix string, egressChoice bool
   advertise: %s.1.1
   control_socket: %s
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       ingress:
 %s
       egress:
@@ -535,8 +537,8 @@ func qualityClientText(client *api.DaemonClient) string {
 		return text + fmt.Sprintf("\nclient groups: <%v>", err)
 	}
 	for _, group := range status.Client.Groups {
-		text += fmt.Sprintf("\n  client group %d: mode=%s tolerance=%v prefer=%q egress_mode=%s egress_tolerance=%v egress_prefer=%q",
-			group.ListenPort, group.Mode, group.TolerancePercent, group.Prefer, group.EgressMode, group.EgressTolerancePercent, group.EgressPrefer)
+		text += fmt.Sprintf("\n  client server %s: mode=%s tolerance=%v prefer=%q egress_mode=%s egress_tolerance=%v egress_prefer=%q",
+			group.Server, group.Mode, group.TolerancePercent, group.Prefer, group.EgressMode, group.EgressTolerancePercent, group.EgressPrefer)
 	}
 	return text
 }

@@ -81,11 +81,13 @@ func TestPrivilegedIngressReflectEgressReflect(t *testing.T) {
   advertise: 10.210.1.1
   control_socket: %s
   servers:
-    - port: 51821
+    - server: beta
+      listen: 51821
       mode: failover
       routes:
         - "10.210.1.2:5020/icmp via 10.210.1.8/29 per-packet"
-    - port: 51820
+    - server: alpha
+      listen: 51820
       ingress:
         routes:
           - "10.210.1.2:5000/udp via 10.210.1.8/29 per-packet bridge 10.210.1.4"

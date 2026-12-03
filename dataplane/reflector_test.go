@@ -16,10 +16,10 @@ func TestPoolAddresses(t *testing.T) {
 		wantFirst string
 		wantLast  string
 	}{
-		{"194.225.72.0", 24, 16, "194.225.72.1", "194.225.72.16"},
+		{"198.18.5.0", 24, 16, "198.18.5.1", "198.18.5.16"},
 		{"10.0.0.0", 30, 2, "10.0.0.1", "10.0.0.2"},
 		{"10.0.0.0", 29, 6, "10.0.0.1", "10.0.0.6"},
-		{"188.229.116.16", 30, 2, "188.229.116.17", "188.229.116.18"},
+		{"198.18.15.16", 30, 2, "198.18.15.17", "198.18.15.18"},
 		{"10.0.0.0", 31, 2, "10.0.0.0", "10.0.0.1"},
 	}
 	for _, tt := range tests {
@@ -41,7 +41,7 @@ func TestPoolAddresses(t *testing.T) {
 
 func TestPoolCandidatesSweepsTheWholeRange(t *testing.T) {
 	t.Parallel()
-	addresses, err := PoolCandidates(netip.MustParseAddr("194.225.72.0"), 24, reflectorSweepCapForTest)
+	addresses, err := PoolCandidates(netip.MustParseAddr("198.18.5.0"), 24, reflectorSweepCapForTest)
 	if err != nil {
 		t.Fatalf("PoolCandidates /24: %v", err)
 	}
@@ -49,7 +49,7 @@ func TestPoolCandidatesSweepsTheWholeRange(t *testing.T) {
 	if len(addresses) != 254 {
 		t.Fatalf("/24 candidates = %d, want 254", len(addresses))
 	}
-	if addresses[0].String() != "194.225.72.1" || addresses[253].String() != "194.225.72.254" {
+	if addresses[0].String() != "198.18.5.1" || addresses[253].String() != "198.18.5.254" {
 		t.Fatalf("/24 range = %s..%s", addresses[0], addresses[253])
 	}
 }
@@ -117,7 +117,7 @@ func TestEncodeReflectorPoolRejectsOversize(t *testing.T) {
 
 func TestReflectorKeySeparatesTransports(t *testing.T) {
 	t.Parallel()
-	base := netip.MustParseAddr("94.184.45.48")
+	base := netip.MustParseAddr("198.18.11.48")
 	udp, err := reflectorKey(PoolKey{Base: base, Transport: protocol.TransportUDP})
 	if err != nil {
 		t.Fatalf("reflectorKey UDP: %v", err)

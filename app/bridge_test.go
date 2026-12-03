@@ -23,19 +23,19 @@ func TestBridgePathRuntimeChanges(t *testing.T) {
 
 	fixture := newSplitFixture(t)
 	controller := fixture.controller
-	ingress, err := controller.AddBridge("5.6.7.8:9600/udp", 51820)
+	ingress, err := controller.AddBridge("198.18.16.8:9600/udp", "alpha")
 	if err != nil {
 		t.Fatalf("AddBridge: %v", err)
 	}
-	if !ingress.Bridge || ingress.Direction != directionIngress || ingress.Server != "5.6.7.8" {
+	if !ingress.Bridge || ingress.Direction != directionIngress || ingress.Server != "198.18.16.8" {
 		t.Fatalf("ingress bridge = %#v", ingress)
 	}
-	if _, err := controller.AddBridge("5.6.7.8:9601/udp", 51821); statusOf(err) != http.StatusConflict {
+	if _, err := controller.AddBridge("198.18.16.8:9601/udp", "beta"); statusOf(err) != http.StatusConflict {
 		t.Fatalf("AddBridge in a paired group error = %v", err)
 	}
 	// The bridge sends the replies from the pool, so the egress path is a
 	// route with a bridge suffix.
-	egress, err := controller.AddEgressPath("198.51.100.1:9700/icmp via 203.0.113.0/28 bridge 5.6.7.8", 51820)
+	egress, err := controller.AddEgressPath("198.51.100.1:9700/icmp via 203.0.113.0/28 bridge 198.18.16.8", "alpha")
 	if err != nil {
 		t.Fatalf("AddEgressPath: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestBridgePathRuntimeChanges(t *testing.T) {
 	frames := decodeFrames(t, fixture.registrations[0].egressFrames(1))
 	bridged := frames[len(frames)-1]
 	if bridged.PathID != 2 || bridged.Flags != protocol.ControlFlagReturnPool|protocol.ControlFlagBridge ||
-		bridged.EgressServer != netip.MustParseAddr("5.6.7.8") {
+		bridged.EgressServer != netip.MustParseAddr("198.18.16.8") {
 		t.Fatalf("EGRESS_REGISTER of the egress bridge = %#v", bridged)
 	}
 	for _, frame := range frames[:len(frames)-1] {
@@ -60,7 +60,7 @@ func TestEgressRegistryKeepsAEgressBridge(t *testing.T) {
 
 	plane := newFakeEgressPlane()
 	registry := newTestEgressRegistry(plane)
-	bridge, local := netip.MustParseAddr("5.6.7.8"), netip.MustParseAddr("203.0.113.5")
+	bridge, local := netip.MustParseAddr("198.18.16.8"), netip.MustParseAddr("203.0.113.5")
 	registry.route = func(address netip.Addr) (netip.Addr, int, error) {
 		if address != bridge {
 			return netip.Addr{}, 0, errors.New("no route")
@@ -131,23 +131,23 @@ func TestBridgeAPIServesTheStatus(t *testing.T) {
 	t.Parallel()
 
 	bridge := config.Bridge{
-		Server: netip.MustParseAddr("46.102.130.95"),
+		Server: netip.MustParseAddr("198.18.1.95"),
 		Port:   config.PortRange{First: 9000, Last: 9399},
-		Allow:  []netip.Prefix{netip.MustParsePrefix("46.102.130.0/24")},
+		Allow:  []netip.Prefix{netip.MustParsePrefix("198.18.1.0/24")},
 	}
 	inspector := newBridgeInspector([]config.Bridge{bridge}, &fakeBridgeDataplane{}, time.Unix(100, 0))
-	inspector.addresses = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("5.6.7.8")}, nil }
+	inspector.addresses = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("198.18.16.8")}, nil }
 	client := newTestDaemonClient(t, newBridgeAPIHandler(inspector))
 	status, err := client.Status(context.Background())
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
 	got := status.Bridge
-	if status.Role != api.RoleBridge || got == nil || got.Server != "46.102.130.95" || got.Port != 9000 || got.PortLast != 9399 ||
+	if status.Role != api.RoleBridge || got == nil || got.Server != "198.18.1.95" || got.Port != 9000 || got.PortLast != 9399 ||
 		len(got.Allow) != 1 || len(got.Addresses) != 1 || got.IngressPackets != 5 || got.EgressBytes != 700 {
 		t.Fatalf("status = %#v", status)
 	}
-	if len(got.Entries) != 1 || got.Entries[0].Server != "46.102.130.95" || got.Entries[0].PortLast != 9399 || len(got.Entries[0].Allow) != 1 {
+	if len(got.Entries) != 1 || got.Entries[0].Server != "198.18.1.95" || got.Entries[0].PortLast != 9399 || len(got.Entries[0].Allow) != 1 {
 		t.Fatalf("entries = %#v", got.Entries)
 	}
 	if dropCountOf(status.Drops, "BRIDGE_SOURCE") != 3 {
@@ -167,12 +167,12 @@ func TestBridgeStatusReportsEveryEntryAndTheFirstOneOnTop(t *testing.T) {
 
 	entries := []config.Bridge{
 		{
-			Server: netip.MustParseAddr("160.119.74.33"),
+			Server: netip.MustParseAddr("198.18.3.33"),
 			Port:   config.PortRange{First: 9000, Last: 9999},
-			Allow:  []netip.Prefix{netip.MustParsePrefix("79.175.167.5/32"), netip.MustParsePrefix("46.102.130.95/32")},
+			Allow:  []netip.Prefix{netip.MustParsePrefix("198.18.10.5/32"), netip.MustParsePrefix("198.18.1.95/32")},
 		},
 		{
-			Server: netip.MustParseAddr("178.160.229.46"),
+			Server: netip.MustParseAddr("198.18.8.46"),
 			Port:   config.SinglePort(5000),
 		},
 	}
@@ -184,13 +184,13 @@ func TestBridgeStatusReportsEveryEntryAndTheFirstOneOnTop(t *testing.T) {
 	}
 	got := status.Bridge
 	want := []api.BridgeEntryStatus{
-		{Server: "160.119.74.33", Port: 9000, PortLast: 9999, Allow: []string{"79.175.167.5/32", "46.102.130.95/32"}},
-		{Server: "178.160.229.46", Port: 5000, PortLast: 5000},
+		{Server: "198.18.3.33", Port: 9000, PortLast: 9999, Allow: []string{"198.18.10.5/32", "198.18.1.95/32"}},
+		{Server: "198.18.8.46", Port: 5000, PortLast: 5000},
 	}
 	if got == nil || !reflect.DeepEqual(got.Entries, want) {
 		t.Fatalf("entries = %#v, want %#v", got, want)
 	}
-	if got.Server != "160.119.74.33" || got.Port != 9000 || got.PortLast != 9999 || !reflect.DeepEqual(got.Allow, want[0].Allow) {
+	if got.Server != "198.18.3.33" || got.Port != 9000 || got.PortLast != 9999 || !reflect.DeepEqual(got.Allow, want[0].Allow) {
 		t.Fatalf("top-level fields = %#v, want the first entry", got)
 	}
 }
@@ -199,10 +199,10 @@ func TestBridgeSettingsCarryEveryEntry(t *testing.T) {
 	t.Parallel()
 
 	entries := []config.Bridge{
-		{Server: netip.MustParseAddr("160.119.74.33"), Port: config.PortRange{First: 9000, Last: 9999}, Allow: []netip.Prefix{netip.MustParsePrefix("79.175.167.5/32")}},
-		{Server: netip.MustParseAddr("178.160.229.46"), Port: config.PortRange{First: 5000, Last: 5005}},
+		{Server: netip.MustParseAddr("198.18.3.33"), Port: config.PortRange{First: 9000, Last: 9999}, Allow: []netip.Prefix{netip.MustParsePrefix("198.18.10.5/32")}},
+		{Server: netip.MustParseAddr("198.18.8.46"), Port: config.PortRange{First: 5000, Last: 5005}},
 	}
-	addresses := []netip.Addr{netip.MustParseAddr("5.6.7.8")}
+	addresses := []netip.Addr{netip.MustParseAddr("198.18.16.8")}
 	settings := bridgeSettings(entries, addresses)
 	if len(settings.Entries) != 2 || !reflect.DeepEqual(settings.Addresses, addresses) {
 		t.Fatalf("settings = %#v", settings)
@@ -232,7 +232,7 @@ func TestBridgeRefreshesTheHostAddresses(t *testing.T) {
 	calls := 0
 	inspector.addresses = func() ([]netip.Addr, error) {
 		calls++
-		return []netip.Addr{netip.MustParseAddr("5.6.7.8")}, nil
+		return []netip.Addr{netip.MustParseAddr("198.18.16.8")}, nil
 	}
 	inspector.interval = 20 * time.Millisecond
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -267,7 +267,7 @@ func TestCheckForwarding(t *testing.T) {
 func TestBuildPlanForABridge(t *testing.T) {
 	t.Parallel()
 
-	bridge := config.Bridge{Server: netip.MustParseAddr("46.102.130.95"), Port: config.SinglePort(9000)}
+	bridge := config.Bridge{Server: netip.MustParseAddr("198.18.1.95"), Port: config.SinglePort(9000)}
 	plan, err := buildPlan(config.App{Bridge: &bridge}, 0, fakeResolver{catchAll: 2})
 	if err != nil {
 		t.Fatalf("buildPlan: %v", err)
@@ -275,7 +275,7 @@ func TestBuildPlanForABridge(t *testing.T) {
 	if plan.pinRoot != defaultPinRoot+"/bridge" || plan.client != nil || plan.server != nil {
 		t.Fatalf("plan = %#v", plan)
 	}
-	list := config.App{Bridges: []config.Bridge{bridge, {Server: netip.MustParseAddr("178.160.229.46"), Port: config.SinglePort(5000)}}}
+	list := config.App{Bridges: []config.Bridge{bridge, {Server: netip.MustParseAddr("198.18.8.46"), Port: config.SinglePort(5000)}}}
 	if plan, err := buildPlan(list, 0, fakeResolver{catchAll: 2}); err != nil || plan.pinRoot != defaultPinRoot+"/bridge" {
 		t.Fatalf("buildPlan of a bridge list = %#v, %v", plan, err)
 	}

@@ -113,9 +113,9 @@ func newSplitFixture(t *testing.T) splitFixture {
 	if len(plan.client.EgressPaths) != 2 || plan.client.Groups[0].DownMask != 0b11 || plan.client.Groups[1].DownMask != 0 {
 		t.Fatalf("plan egress paths = %d, groups = %#v", len(plan.client.EgressPaths), plan.client.Groups)
 	}
-	fake := &fakeClientDataplane{paths: map[int]dataplane.PathSettings{}, groups: map[uint16]dataplane.GroupSettings{}}
+	fake := &fakeClientDataplane{paths: map[int]dataplane.PathSettings{}, groups: map[uint8]dataplane.GroupSettings{}}
 	controls := &fakeControls{registrations: map[int]pathRegistration{}}
-	controller := newClientController(client, *plan.client, fake, fakeResolver{catchAll: 2}, controls, time.Unix(100, 0), discardLogger)
+	controller := newClientController(client, nil, *plan.client, fake, fakeResolver{catchAll: 2}, controls, time.Unix(100, 0), discardLogger)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	if err := controller.start(ctx); err != nil {
@@ -215,7 +215,7 @@ func TestEgressProbeIsAnsweredOnAnIngressPath(t *testing.T) {
 	}
 
 	for name, bad := range map[string]egressProbe{
-		"source outside the pool": {frame: probe.frame, source: netip.MustParseAddr("203.0.114.4"), transport: protocol.TransportICMP, port: 9200},
+		"source outside the pool": {frame: probe.frame, source: netip.MustParseAddr("198.18.20.4"), transport: protocol.TransportICMP, port: 9200},
 		"other port":              {frame: probe.frame, source: probe.source, transport: protocol.TransportICMP, port: 9201},
 		"other transport":         {frame: probe.frame, source: probe.source, transport: protocol.TransportUDP, port: 9200},
 	} {
@@ -239,47 +239,47 @@ func TestEgressPathRuntimeChanges(t *testing.T) {
 
 	fixture := newSplitFixture(t)
 	controller := fixture.controller
-	added, err := controller.AddEgressPath("198.51.100.1:9400/udp via 203.0.113.9", 51820)
+	added, err := controller.AddEgressPath("198.51.100.1:9400/udp via 203.0.113.9", "alpha")
 	if err != nil {
 		t.Fatalf("AddEgressPath: %v", err)
 	}
 	if added.ID != 2 || added.Direction != directionEgress || added.Healthy {
 		t.Fatalf("added = %#v", added)
 	}
-	if group := fixture.dataplane.groups[51820]; group.DownMask != 0b111 {
+	if group := fixture.dataplane.groups[0]; group.DownMask != 0b111 {
 		t.Fatalf("group = %#v after the add", group)
 	}
 	for name, test := range map[string]struct {
 		raw    string
-		port   uint16
+		server string
 		status int
 	}{
-		"same egress path": {raw: "198.51.100.1:9400/udp", port: 51820, status: http.StatusConflict},
-		"interface":        {raw: "198.51.100.1%eth0:9500/udp", port: 51820, status: http.StatusBadRequest},
-		"port range":       {raw: "198.51.100.1:9500-9510/udp", port: 51820, status: http.StatusBadRequest},
-		"paired group":     {raw: "198.51.100.1:9500/udp", port: 51821, status: http.StatusConflict},
+		"same egress path": {raw: "198.51.100.1:9400/udp", server: "alpha", status: http.StatusConflict},
+		"interface":        {raw: "198.51.100.1%eth0:9500/udp", server: "alpha", status: http.StatusBadRequest},
+		"port range":       {raw: "198.51.100.1:9500-9510/udp", server: "alpha", status: http.StatusBadRequest},
+		"paired group":     {raw: "198.51.100.1:9500/udp", server: "beta", status: http.StatusConflict},
 	} {
-		if _, err := controller.AddEgressPath(test.raw, test.port); statusOf(err) != test.status {
+		if _, err := controller.AddEgressPath(test.raw, test.server); statusOf(err) != test.status {
 			t.Fatalf("%s: AddEgressPath error = %v, want status %d", name, err, test.status)
 		}
 	}
-	if _, err := controller.AddBridge("198.51.100.4:9600/udp via 203.0.113.9", 51820); statusOf(err) != http.StatusBadRequest {
+	if _, err := controller.AddBridge("198.51.100.4:9600/udp via 203.0.113.9", "alpha"); statusOf(err) != http.StatusBadRequest {
 		t.Fatalf("AddBridge with via error = %v, want bad request", err)
 	}
 
 	if err := controller.RemoveEgressPath(1); err != nil {
 		t.Fatalf("RemoveEgressPath: %v", err)
 	}
-	if group := fixture.dataplane.groups[51820]; group.DownMask != 0b101 {
+	if group := fixture.dataplane.groups[0]; group.DownMask != 0b101 {
 		t.Fatalf("group = %#v after the removal", group)
 	}
-	if err := controller.SetEgressMode("repeater", 51820); err != nil {
+	if err := controller.SetEgressMode("repeater", "alpha"); err != nil {
 		t.Fatalf("SetEgressMode: %v", err)
 	}
-	if group := fixture.dataplane.groups[51820]; group.EgressMode != config.ModeRepeater {
+	if group := fixture.dataplane.groups[0]; group.EgressMode != config.ModeRepeater {
 		t.Fatalf("group = %#v after the mode change", group)
 	}
-	if err := controller.SetEgressMode("repeater", 51821); statusOf(err) != http.StatusConflict {
+	if err := controller.SetEgressMode("repeater", "beta"); statusOf(err) != http.StatusConflict {
 		t.Fatalf("SetEgressMode on a paired group error = %v", err)
 	}
 	frames := decodeFrames(t, fixture.registrations[0].egressFrames(3))
@@ -314,9 +314,9 @@ func TestTheProbeReplyOfAReflectPathKnowsTheMembersThatAnswered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildPlan: %v", err)
 	}
-	fake := &fakeClientDataplane{paths: map[int]dataplane.PathSettings{}, groups: map[uint16]dataplane.GroupSettings{}}
+	fake := &fakeClientDataplane{paths: map[int]dataplane.PathSettings{}, groups: map[uint8]dataplane.GroupSettings{}}
 	controls := &fakeControls{registrations: map[int]pathRegistration{}}
-	controller := newClientController(client, *plan.client, fake, fakeResolver{catchAll: 2}, controls, time.Unix(100, 0), discardLogger)
+	controller := newClientController(client, nil, *plan.client, fake, fakeResolver{catchAll: 2}, controls, time.Unix(100, 0), discardLogger)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	if err := controller.start(ctx); err != nil {
@@ -330,7 +330,7 @@ func TestTheProbeReplyOfAReflectPathKnowsTheMembersThatAnswered(t *testing.T) {
 	// The control loop publishes the members that answered. A member outside
 	// the candidates, from an older path in the slot, does not count.
 	answered := netip.MustParseAddr("203.0.113.2")
-	if err := registration.writeMembers([]netip.Addr{answered, netip.MustParseAddr("203.0.114.9")}); err != nil {
+	if err := registration.writeMembers([]netip.Addr{answered, netip.MustParseAddr("198.18.20.9")}); err != nil {
 		t.Fatalf("writeMembers: %v", err)
 	}
 	probe := egressProbe{
@@ -466,7 +466,7 @@ func TestAnEgressAckThatDoesNotQualifyGivesNoRTT(t *testing.T) {
 	otherNonce := firstEgressAck(0, 5, arrival)
 	otherNonce.frame.InstanceNonce = 43
 	for name, ack := range map[string]egressProbe{
-		"source outside the egress paths": egressAck(0, 5, netip.MustParseAddr("203.0.114.4"), protocol.TransportICMP, 9200, arrival),
+		"source outside the egress paths": egressAck(0, 5, netip.MustParseAddr("198.18.20.4"), protocol.TransportICMP, 9200, arrival),
 		"other port":                      egressAck(0, 5, netip.MustParseAddr("203.0.113.4"), protocol.TransportICMP, 9201, arrival),
 		"ingress path of another group":   otherGroup,
 		"status that is not OK":           notOK,
@@ -540,7 +540,7 @@ func TestRemovingAPathClearsItsEgressRTT(t *testing.T) {
 	if err := fixture.controller.RemoveEgressPath(0); err != nil {
 		t.Fatalf("RemoveEgressPath: %v", err)
 	}
-	added, err := fixture.controller.AddEgressPath("198.51.100.1:9200/icmp via 203.0.113.0/28", 51820)
+	added, err := fixture.controller.AddEgressPath("198.51.100.1:9200/icmp via 203.0.113.0/28", "alpha")
 	if err != nil || added.ID != 0 {
 		t.Fatalf("AddEgressPath = %#v, %v, want egress path 0", added, err)
 	}

@@ -19,11 +19,11 @@ func addrSet(addresses ...string) map[netip.Addr]bool {
 func TestPoolProbeStateDiscoversAndSorts(t *testing.T) {
 	t.Parallel()
 	state := newPoolProbeState()
-	members, healthy := state.update(addrSet("194.225.72.10", "194.225.72.1", "194.225.72.9"), protocol.TransportICMP, nil)
+	members, healthy := state.update(addrSet("198.18.5.10", "198.18.5.1", "198.18.5.9"), protocol.TransportICMP, nil)
 	if len(members) != 3 {
 		t.Fatalf("members = %v, want 3", members)
 	}
-	want := []string{"194.225.72.1", "194.225.72.9", "194.225.72.10"}
+	want := []string{"198.18.5.1", "198.18.5.9", "198.18.5.10"}
 	for index, address := range members {
 		if address.String() != want[index] {
 			t.Fatalf("member %d = %s, want %s", index, address, want[index])
@@ -109,7 +109,7 @@ const reflectorMaxSweepForTest = 1024
 func TestPoolProbeStateUDPFillsFromTheRange(t *testing.T) {
 	t.Parallel()
 	state := newPoolProbeState()
-	candidates := poolCandidatesForTest(t, "94.184.45.48", 28)
+	candidates := poolCandidatesForTest(t, "198.18.11.48", 28)
 	// A UDP reflector is only a spoofed source, so a range without one host
 	// that answers ping still has members, and the client probes decide.
 	members, _ := state.update(map[netip.Addr]bool{}, protocol.TransportUDP, candidates)
@@ -117,11 +117,11 @@ func TestPoolProbeStateUDPFillsFromTheRange(t *testing.T) {
 		t.Fatalf("UDP members without responders = %v, want the 14 hosts", members)
 	}
 	// The hosts that answer ping come first.
-	members, healthy := state.update(addrSet("94.184.45.60", "94.184.45.50"), protocol.TransportUDP, candidates)
+	members, healthy := state.update(addrSet("198.18.11.60", "198.18.11.50"), protocol.TransportUDP, candidates)
 	if len(members) != 14 || len(healthy) != 14 {
 		t.Fatalf("UDP members = %v, want 14", members)
 	}
-	want := []string{"94.184.45.50", "94.184.45.60", "94.184.45.49", "94.184.45.51"}
+	want := []string{"198.18.11.50", "198.18.11.60", "198.18.11.49", "198.18.11.51"}
 	for index, address := range want {
 		if members[index].String() != address {
 			t.Fatalf("member %d = %s, want %s (members %v)", index, members[index], address, members)
@@ -139,20 +139,20 @@ func TestPoolProbeStateUDPFillsFromTheRange(t *testing.T) {
 func TestPoolProbeStateICMPDoesNotFill(t *testing.T) {
 	t.Parallel()
 	state := newPoolProbeState()
-	candidates := poolCandidatesForTest(t, "94.184.45.48", 28)
+	candidates := poolCandidatesForTest(t, "198.18.11.48", 28)
 	// An ICMP reflector must answer the Echo Request, so only live hosts count.
-	members, _ := state.update(addrSet("94.184.45.55"), protocol.TransportICMP, candidates)
-	if len(members) != 1 || members[0].String() != "94.184.45.55" {
+	members, _ := state.update(addrSet("198.18.11.55"), protocol.TransportICMP, candidates)
+	if len(members) != 1 || members[0].String() != "198.18.11.55" {
 		t.Fatalf("ICMP members = %v, want only the responder", members)
 	}
 }
 
 func TestPoolRespondersKeepsTheRangeOfThePool(t *testing.T) {
 	t.Parallel()
-	pool := dataplane.PoolInfo{Base: netip.MustParseAddr("94.184.45.48"), Prefix: 28}
-	kept := poolResponders(addrSet("94.184.45.50", "194.225.72.81", "94.184.45.64"), pool)
-	if len(kept) != 1 || !kept[netip.MustParseAddr("94.184.45.50")] {
-		t.Fatalf("kept = %v, want only 94.184.45.50", kept)
+	pool := dataplane.PoolInfo{Base: netip.MustParseAddr("198.18.11.48"), Prefix: 28}
+	kept := poolResponders(addrSet("198.18.11.50", "198.18.5.81", "198.18.11.64"), pool)
+	if len(kept) != 1 || !kept[netip.MustParseAddr("198.18.11.50")] {
+		t.Fatalf("kept = %v, want only 198.18.11.50", kept)
 	}
 }
 

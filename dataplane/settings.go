@@ -20,18 +20,46 @@ type ClientSettings struct {
 	Paths         []PathSettings
 	// EgressPaths holds the egress path slots. A nil entry is an empty slot.
 	EgressPaths []*EgressPathSettings
+	// Listeners holds the listen addresses of the client and their nodes. A
+	// full apply removes every other listener.
+	Listeners []ListenerSettings
+	// RouterKeys holds the mac1 key of the WireGuard server of each node
+	// with a router entry, by node ID. A full apply clears the key of every
+	// other node.
+	RouterKeys map[uint8][32]byte
+	// RouterBridges holds the router bridge of each node that sends its
+	// peers straight to a WireGuard target, by node ID. Such a node has no
+	// group. A full apply clears the bridge of every other node.
+	RouterBridges map[uint8]RouterBridgeSettings
 }
 
-// GroupSettings configures the peers of one listen port. PathMask holds one
-// bit for each path slot of the group. DownMask holds one bit for each egress
-// path slot of a group with separate egress paths, and EgressMode is the mode that
-// the server uses for them.
+// MaxNodes is the number of client nodes, the groups of a client. A node ID
+// is 0 to MaxNodes - 1. It must match MUP_MAX_NODES in bpf/include/mup_abi.h.
+const MaxNodes = 8
+
+// GroupSettings configures the peers of one node. ID is the node ID, the
+// index of the node in the config. PathMask holds one bit for each path slot
+// of the group. DownMask holds one bit for each egress path slot of a group
+// with separate egress paths, and EgressMode is the mode that the server uses
+// for them.
 type GroupSettings struct {
-	ListenPort uint16
+	ID         uint8
 	Mode       config.Mode
 	PathMask   uint8
 	EgressMode config.Mode
 	DownMask   uint8
+}
+
+// ListenerSettings configures one listen address of the client. An invalid
+// IP or 0.0.0.0 is any local address. NodeMask holds one bit for each node ID
+// on the listener. A listener without Routed has one node, and every peer
+// packet goes to it. A routed listener finds the node of a peer from the mac1
+// of its handshake initiation, with the router keys of its nodes.
+type ListenerSettings struct {
+	IP       netip.Addr
+	Port     uint16
+	NodeMask uint8
+	Routed   bool
 }
 
 type PathSettings struct {
@@ -81,7 +109,7 @@ type ServerSettings struct {
 
 func encodeClientSettings(settings ClientSettings) (
 	mupClientConfigV1,
-	map[uint16]mupPathGroupV1,
+	map[uint32]mupPathGroupV1,
 	[config.MaxPaths]mupPathConfigV1,
 	mupPathStateV1,
 	error,
@@ -107,21 +135,35 @@ func encodeClientSettings(settings ClientSettings) (
 	if len(settings.Groups) == 0 {
 		return client, nil, paths, state, errors.New("client requires at least one path group")
 	}
-	groups := make(map[uint16]mupPathGroupV1, len(settings.Groups))
+	groups := make(map[uint32]mupPathGroupV1, len(settings.Groups))
 	var assigned uint32
+	var nodes uint8
 	for _, group := range settings.Groups {
 		encoded, err := encodeGroupSettings(group)
 		if err != nil {
 			return client, nil, paths, state, err
 		}
-		if _, exists := groups[group.ListenPort]; exists {
-			return client, nil, paths, state, fmt.Errorf("duplicate path group for listen port %d", group.ListenPort)
+		if _, exists := groups[uint32(group.ID)]; exists {
+			return client, nil, paths, state, fmt.Errorf("duplicate path group for node %d", group.ID)
 		}
 		if assigned&uint32(group.PathMask) != 0 {
-			return client, nil, paths, state, fmt.Errorf("path group of listen port %d shares a path with another group", group.ListenPort)
+			return client, nil, paths, state, fmt.Errorf("path group of node %d shares a path with another group", group.ID)
 		}
 		assigned |= uint32(group.PathMask)
-		groups[group.ListenPort] = encoded
+		nodes |= 1 << group.ID
+		groups[uint32(group.ID)] = encoded
+	}
+	bridges, err := checkRouterBridges(settings.RouterBridges, nodes)
+	if err != nil {
+		return client, nil, paths, state, err
+	}
+	if err := checkListeners(settings.Listeners, nodes, bridges); err != nil {
+		return client, nil, paths, state, err
+	}
+	for node := range settings.RouterKeys {
+		if node >= MaxNodes {
+			return client, nil, paths, state, fmt.Errorf("router key of node %d is outside 0 to %d", node, MaxNodes-1)
+		}
 	}
 	if assigned != configured {
 		return client, nil, paths, state, errors.New("each path must belong to exactly one path group")
@@ -137,7 +179,7 @@ func encodeClientSettings(settings ClientSettings) (
 	}
 	for _, group := range settings.Groups {
 		if egressAssigned&group.DownMask != 0 {
-			return client, nil, paths, state, fmt.Errorf("path group of listen port %d shares an egress path with another group", group.ListenPort)
+			return client, nil, paths, state, fmt.Errorf("path group of node %d shares an egress path with another group", group.ID)
 		}
 		egressAssigned |= group.DownMask
 	}
@@ -163,17 +205,17 @@ func encodeClientSettings(settings ClientSettings) (
 }
 
 func encodeGroupSettings(group GroupSettings) (mupPathGroupV1, error) {
-	if group.ListenPort == 0 {
-		return mupPathGroupV1{}, errors.New("path group listen port must be nonzero")
+	if group.ID >= MaxNodes {
+		return mupPathGroupV1{}, fmt.Errorf("path group node %d is outside 0 to %d", group.ID, MaxNodes-1)
 	}
 	if group.Mode > config.ModeRepeater {
-		return mupPathGroupV1{}, fmt.Errorf("invalid mode %d for listen port %d", group.Mode, group.ListenPort)
+		return mupPathGroupV1{}, fmt.Errorf("invalid mode %d for node %d", group.Mode, group.ID)
 	}
 	if group.PathMask == 0 {
-		return mupPathGroupV1{}, fmt.Errorf("path group of listen port %d has no paths", group.ListenPort)
+		return mupPathGroupV1{}, fmt.Errorf("path group of node %d has no paths", group.ID)
 	}
 	if group.EgressMode > config.ModeRepeater {
-		return mupPathGroupV1{}, fmt.Errorf("invalid egress mode %d for listen port %d", group.EgressMode, group.ListenPort)
+		return mupPathGroupV1{}, fmt.Errorf("invalid egress mode %d for node %d", group.EgressMode, group.ID)
 	}
 	encoded := mupPathGroupV1{Mode: uint8(group.Mode), PathMask: group.PathMask, DownMask: group.DownMask}
 	// An egress repeater sends copies on several egress paths, so the client

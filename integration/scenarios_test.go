@@ -64,7 +64,8 @@ func TestPrivilegedModesAndFailover(t *testing.T) {
   advertise: 10.210.1.1
   control_socket: %s
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       mode: repeater
       routes: [10.210.1.2:5000/udp, 10.210.5.2:5000/icmp]
 `, clientSocket)
@@ -398,7 +399,8 @@ func TestPrivilegedReturnPool(t *testing.T) {
   advertise: 10.210.1.1
   control_socket: %s
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       mode: failover
       routes: ["10.210.1.2:5000/udp via 10.211.9.0/30 %s"]
 `, clientSocket, balance)
@@ -522,7 +524,7 @@ func serverRoutes(t *testing.T, server *api.DaemonClient) []api.Route {
 
 func setMode(t *testing.T, client *api.DaemonClient, mode string) {
 	t.Helper()
-	if err := client.SetMode(context.Background(), mode, 0); err != nil {
+	if err := client.SetMode(context.Background(), mode, ""); err != nil {
 		t.Fatalf("set mode %s: %v", mode, err)
 	}
 }
@@ -544,7 +546,7 @@ func pathText(t *testing.T, client *api.DaemonClient) string {
 	}
 	text := "paths:"
 	for _, group := range status.Client.Groups {
-		text += fmt.Sprintf(" [group %d mode %s]", group.ListenPort, group.Mode)
+		text += fmt.Sprintf(" [server %s mode %s]", group.Server, group.Mode)
 	}
 	for _, path := range status.Client.Paths {
 		text += fmt.Sprintf(" [%d %s:%d/%s healthy=%v in_use=%v misses=%d priority=%d]",

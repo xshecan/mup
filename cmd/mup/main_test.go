@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,12 +35,12 @@ func TestParseArgsClientExamples(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			args := []string{
 				"client", "-p", "51820",
-				"-u", "160.119.74.6:5000/" + tt.transport,
-				"-u", "160.119.74.7:5000/" + tt.transport,
+				"-u", "198.18.3.6:5000/" + tt.transport,
+				"-u", "198.18.3.7:5000/" + tt.transport,
 				"-s", "192.0.2.10",
 			}
 			if tt.reflected {
-				args = append(args, "-r", "1.1.1.1")
+				args = append(args, "-r", "198.18.18.1")
 			}
 
 			app, err := parseArgs(args)
@@ -54,7 +55,7 @@ func TestParseArgsClientExamples(t *testing.T) {
 				t.Fatalf("unexpected client: %#v", client)
 			}
 			group := client.Groups[0]
-			if group.ListenPort != 51820 || group.Mode != config.ModeFailover || len(group.Paths) != 2 {
+			if group.Name != "default" || group.Listen != (config.Listen{Port: 51820}) || group.Mode != config.ModeFailover || len(group.Paths) != 2 {
 				t.Fatalf("unexpected group: %#v", group)
 			}
 			for _, path := range group.Paths {
@@ -63,7 +64,7 @@ func TestParseArgsClientExamples(t *testing.T) {
 				}
 			}
 			for _, path := range group.Paths {
-				if tt.reflected && path.ReturnIP != netip.MustParseAddr("1.1.1.1") {
+				if tt.reflected && path.ReturnIP != netip.MustParseAddr("198.18.18.1") {
 					t.Fatalf("return IP = %v", path.ReturnIP)
 				}
 				if !tt.reflected && path.ReturnIP.IsValid() {
@@ -134,20 +135,20 @@ func TestParseArgsControlSocket(t *testing.T) {
 func TestParseArgsServerExample(t *testing.T) {
 	t.Parallel()
 
-	app, err := parseArgs([]string{"server", "-p", "5000", "-r", "193.24.210.185:51820"})
+	app, err := parseArgs([]string{"server", "-p", "5000", "-r", "198.18.14.185:51820"})
 	if err != nil {
 		t.Fatalf("parseArgs: %v", err)
 	}
 	if app.Client != nil || app.Server == nil {
 		t.Fatalf("unexpected app mode: %#v", app)
 	}
-	if app.Server.Port != config.SinglePort(5000) || app.Server.Target != netip.MustParseAddrPort("193.24.210.185:51820") {
+	if app.Server.Port != config.SinglePort(5000) || app.Server.Target != netip.MustParseAddrPort("198.18.14.185:51820") {
 		t.Fatalf("unexpected server config: %#v", app.Server)
 	}
 	if app.Server.TargetIngress {
 		t.Fatal("target ingress is on without its flag")
 	}
-	app, err = parseArgs([]string{"server", "-p", "9000-9999", "-r", "160.119.74.6:51820", "--target-ingress"})
+	app, err = parseArgs([]string{"server", "-p", "9000-9999", "-r", "198.18.3.6:51820", "--target-ingress"})
 	if err != nil || !app.Server.TargetIngress {
 		t.Fatalf("parseArgs with --target-ingress = %#v, %v", app.Server, err)
 	}
@@ -171,11 +172,40 @@ func TestParseArgsRejectsInvalidContracts(t *testing.T) {
 	}
 }
 
+func TestParseArgsClientNamesItsServer(t *testing.T) {
+	t.Parallel()
+
+	base := []string{"client", "-p", "51820", "-s", "192.0.2.10"}
+	for _, test := range []struct {
+		args []string
+		want string
+	}{
+		{append(slices.Clone(base), "-u", "192.0.2.1:5000/udp"), "default"},
+		{append(slices.Clone(base), "-u", "192.0.2.1:5000/udp", "--name", "alpha"), "alpha"},
+		{append(slices.Clone(base), "--ingress", "192.0.2.1:5000/udp", "--egress", "192.0.2.1:5001/udp", "--name=beta"), "beta"},
+	} {
+		appConfig, err := parseArgs(test.args)
+		if err != nil {
+			t.Fatalf("parseArgs(%q): %v", test.args, err)
+		}
+		if appConfig.Router != nil {
+			t.Fatalf("parseArgs(%q) made a router", test.args)
+		}
+		group := appConfig.Client.Groups[0]
+		if group.Name != test.want || group.Listen != (config.Listen{Port: 51820}) {
+			t.Fatalf("parseArgs(%q) server = %q on %s, want %q on 51820", test.args, group.Name, group.Listen, test.want)
+		}
+	}
+	if _, err := parseArgs(append(slices.Clone(base), "-u", "192.0.2.1:5000/udp", "--name", "Bad_Name")); err == nil || !strings.Contains(err.Error(), "--name") {
+		t.Fatalf("parseArgs with a bad name error = %v, want a --name error", err)
+	}
+}
+
 func TestParseArgsConfigurationFile(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "mup.yaml")
-	content := "server:\n  port: 5000\n  target: 193.24.210.185:51820\n"
+	content := "server:\n  port: 5000\n  target: 198.18.14.185:51820\n"
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write file: %v", err)
 	}
@@ -282,8 +312,8 @@ func TestParseArgsClientRejectsRemovedNames(t *testing.T) {
 		{"--ingress", "203.0.113.5:9000/udp", "--down", "203.0.113.5:9200/udp"},
 		{"--ingress", "203.0.113.5:9000/udp", "--egress", "203.0.113.5:9200/udp", "--up-mode", "balancer"},
 		{"--ingress", "203.0.113.5:9000/udp", "--egress", "203.0.113.5:9200/udp", "--down-mode", "balancer"},
-		{"--ingress", "203.0.113.5:9000/udp", "--egress", "203.0.113.5:9200/udp", "--up-bridge", "5.6.7.8:9100/udp"},
-		{"--ingress", "203.0.113.5:9000/udp", "--egress", "203.0.113.5:9200/udp", "--down-bridge", "5.6.7.8:9200/udp"},
+		{"--ingress", "203.0.113.5:9000/udp", "--egress", "203.0.113.5:9200/udp", "--up-bridge", "198.18.16.8:9100/udp"},
+		{"--ingress", "203.0.113.5:9000/udp", "--egress", "203.0.113.5:9200/udp", "--down-bridge", "198.18.16.8:9200/udp"},
 		{"-u", "203.0.113.5:9000/udp", "--mode", "fallback"},
 		{"-u", "203.0.113.5:9000/udp", "--mode", "burst"},
 	} {
@@ -308,9 +338,9 @@ func TestParseArgsClientRejectsMixedForms(t *testing.T) {
 
 func TestParseArgsClientBridges(t *testing.T) {
 	appConfig, err := parseArgs([]string{
-		"client", "-p", "51820", "-s", "160.119.74.74",
-		"--ingress", "46.102.130.95:9000/icmp", "--ingress-bridge", "5.6.7.8:9100/udp",
-		"--egress-bridge", "5.6.7.8:9200/icmp via 87.107.117.192/28",
+		"client", "-p", "51820", "-s", "198.18.3.74",
+		"--ingress", "198.18.1.95:9000/icmp", "--ingress-bridge", "198.18.16.8:9100/udp",
+		"--egress-bridge", "198.18.16.8:9200/icmp via 198.18.4.192/28",
 	})
 	if err != nil {
 		t.Fatalf("parseArgs: %v", err)
@@ -323,8 +353,8 @@ func TestParseArgsClientBridges(t *testing.T) {
 		t.Fatalf("egress paths = %#v", group.EgressPaths)
 	}
 	for _, args := range [][]string{
-		{"client", "-p", "51820", "-s", "192.0.2.10", "--ingress-bridge", "5.6.7.8:9100/udp"},
-		{"client", "-p", "51820", "-s", "192.0.2.10", "-u", "203.0.113.5:9000/udp", "--egress-bridge", "5.6.7.8:9200/udp"},
+		{"client", "-p", "51820", "-s", "192.0.2.10", "--ingress-bridge", "198.18.16.8:9100/udp"},
+		{"client", "-p", "51820", "-s", "192.0.2.10", "-u", "203.0.113.5:9000/udp", "--egress-bridge", "198.18.16.8:9200/udp"},
 	} {
 		if _, err := parseArgs(args); err == nil {
 			t.Fatalf("parseArgs(%q) succeeded", args)
@@ -335,17 +365,18 @@ func TestParseArgsClientBridges(t *testing.T) {
 func TestParseArgsClientEgressBridgesMatchTheFile(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "mup.yaml")
 	content := `client:
-  advertise: 160.119.74.74
+  advertise: 198.18.3.74
   servers:
-    - port: 51820
+    - server: default
+      listen: 51820
       ingress:
-        routes: [46.102.130.95:9000/icmp]
+        routes: [198.18.1.95:9000/icmp]
       egress:
         routes:
-          - 46.102.130.95:9201/udp via 87.107.117.9 bridge 5.6.7.8
+          - 198.18.1.95:9201/udp via 198.18.4.9 bridge 198.18.16.8
         bridges:
-          - 5.6.7.8:9202/icmp via 87.107.117.192/28
-          - 5.6.7.8:9203/udp
+          - 198.18.16.8:9202/icmp via 198.18.4.192/28
+          - 198.18.16.8:9203/udp
 `
 	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
@@ -355,11 +386,11 @@ func TestParseArgsClientEgressBridgesMatchTheFile(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	fromFlags, err := parseArgs([]string{
-		"client", "-p", "51820", "-s", "160.119.74.74",
-		"--ingress", "46.102.130.95:9000/icmp",
-		"--egress", "46.102.130.95:9201/udp via 87.107.117.9 bridge 5.6.7.8",
-		"--egress-bridge", "5.6.7.8:9202/icmp via 87.107.117.192/28",
-		"--egress-bridge", "5.6.7.8:9203/udp",
+		"client", "-p", "51820", "-s", "198.18.3.74",
+		"--ingress", "198.18.1.95:9000/icmp",
+		"--egress", "198.18.1.95:9201/udp via 198.18.4.9 bridge 198.18.16.8",
+		"--egress-bridge", "198.18.16.8:9202/icmp via 198.18.4.192/28",
+		"--egress-bridge", "198.18.16.8:9203/udp",
 	})
 	if err != nil {
 		t.Fatalf("parseArgs: %v", err)
@@ -377,8 +408,8 @@ func TestParseArgsClientEgressBridgesMatchTheFile(t *testing.T) {
 		t.Fatalf("egress paths = %#v, want a bridge that reflects, a bridge via, and a plain bridge", got)
 	}
 	_, err = parseArgs([]string{
-		"client", "-p", "51820", "-s", "160.119.74.74",
-		"--ingress", "46.102.130.95:9000/icmp", "--egress", "46.102.130.95:9201/udp bridge 5.6.7.8",
+		"client", "-p", "51820", "-s", "198.18.3.74",
+		"--ingress", "198.18.1.95:9000/icmp", "--egress", "198.18.1.95:9201/udp bridge 198.18.16.8",
 	})
 	if err == nil || !strings.Contains(err.Error(), "needs a via") || !strings.Contains(err.Error(), "--egress[0]") {
 		t.Fatalf("parseArgs with a bridge suffix and no via error = %v", err)
@@ -386,12 +417,12 @@ func TestParseArgsClientEgressBridgesMatchTheFile(t *testing.T) {
 }
 
 func TestParseArgsBridge(t *testing.T) {
-	appConfig, err := parseArgs([]string{"bridge", "-s", "46.102.130.95", "-p", "9000-9399", "-a", "46.102.130.0/24", "--control-socket", ""})
+	appConfig, err := parseArgs([]string{"bridge", "-s", "198.18.1.95", "-p", "9000-9399", "-a", "198.18.1.0/24", "--control-socket", ""})
 	if err != nil {
 		t.Fatalf("parseArgs: %v", err)
 	}
 	bridge := appConfig.Bridge
-	if bridge == nil || bridge.Server != netip.MustParseAddr("46.102.130.95") || bridge.Port.Last != 9399 ||
+	if bridge == nil || bridge.Server != netip.MustParseAddr("198.18.1.95") || bridge.Port.Last != 9399 ||
 		len(bridge.Allow) != 1 || bridge.ControlSocket != "" {
 		t.Fatalf("bridge = %#v", bridge)
 	}
@@ -400,9 +431,9 @@ func TestParseArgsBridge(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"bridge", "-p", "9000"},
-		{"bridge", "-s", "46.102.130.95"},
-		{"bridge", "-s", "46.102.130.95", "-p", "9000", "-a", "0.0.0.0/0"},
-		{"bridge", "-s", "46.102.130.95", "-p", "9000", "extra"},
+		{"bridge", "-s", "198.18.1.95"},
+		{"bridge", "-s", "198.18.1.95", "-p", "9000", "-a", "0.0.0.0/0"},
+		{"bridge", "-s", "198.18.1.95", "-p", "9000", "extra"},
 	} {
 		if _, err := parseArgs(args); err == nil {
 			t.Fatalf("parseArgs(%q) succeeded", args)

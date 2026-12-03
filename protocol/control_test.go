@@ -55,7 +55,7 @@ func TestIngressReflectRoundTrip(t *testing.T) {
 		ListenPort:    51820,
 		ServerPort:    9000,
 		AdvertisedIP:  netip.MustParseAddr("192.0.2.10"),
-		ReturnIP:      netip.MustParseAddr("87.107.117.192"),
+		ReturnIP:      netip.MustParseAddr("198.18.4.192"),
 		ReturnPrefix:  28,
 		InstanceNonce: 0x1122334455667788,
 		Sequence:      7,
@@ -397,11 +397,11 @@ func TestSourceRangeRegisterRoundTrip(t *testing.T) {
 
 	returnPool := sourceRangeRegister()
 	returnPool.Flags |= ControlFlagReturnPool | ControlFlagBalancePerPacket
-	returnPool.ReturnIP = netip.MustParseAddr("87.107.117.192")
+	returnPool.ReturnIP = netip.MustParseAddr("198.18.4.192")
 	returnPool.ReturnPrefix = 28
 	reflect := sourceRangeRegister()
 	reflect.Flags |= ControlFlagIngressReflect | ControlFlagReturnIP
-	reflect.ReturnIP = netip.MustParseAddr("178.160.228.1")
+	reflect.ReturnIP = netip.MustParseAddr("198.18.9.1")
 	single := sourceRangeRegister()
 	single.SrcFirst, single.SrcLast = 6000, 6000
 	icmp := sourceRangeRegister()
@@ -431,13 +431,13 @@ func TestSourceRangeEgressRegisterRoundTrip(t *testing.T) {
 
 	pool := sourceRangeEgressRegister()
 	pool.Flags |= ControlFlagReturnPool | ControlFlagBalancePerPacket
-	pool.ReturnIP = netip.MustParseAddr("87.107.117.192")
+	pool.ReturnIP = netip.MustParseAddr("198.18.4.192")
 	pool.ReturnPrefix = 28
 	bridge := sourceRangeEgressRegister()
 	bridge.Flags |= ControlFlagBridge
 	via := sourceRangeEgressRegister()
 	via.Flags |= ControlFlagBridge | ControlFlagBridgeVia | ControlFlagReturnIP
-	via.ReturnIP = netip.MustParseAddr("178.160.228.1")
+	via.ReturnIP = netip.MustParseAddr("198.18.9.1")
 	icmp := sourceRangeEgressRegister()
 	icmp.Transport = TransportICMP
 	for name, want := range map[string]ControlFrame{

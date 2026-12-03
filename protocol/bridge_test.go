@@ -11,8 +11,8 @@ import (
 func TestWrapForBridgeRoundTrip(t *testing.T) {
 	t.Parallel()
 
-	client, member := netip.MustParseAddr("160.119.74.74"), netip.MustParseAddr("87.107.117.193")
-	server, bridge := netip.MustParseAddr("46.102.130.95"), netip.MustParseAddr("5.6.7.8")
+	client, member := netip.MustParseAddr("198.18.3.74"), netip.MustParseAddr("198.18.4.193")
+	server, bridge := netip.MustParseAddr("198.18.1.95"), netip.MustParseAddr("198.18.16.8")
 	echo := []byte{8, 0, 0, 0, 0x23, 0xf0, 0, 9, 4, 0, 0, 9, 1, 2, 3, 4}
 	inner := make([]byte, 20+len(echo))
 	inner[0] = 0x45
@@ -95,8 +95,8 @@ func echoReplyPacket(source, destination netip.Addr, identifier, sequence uint16
 func TestWrapForBridgeEchoRoundTrip(t *testing.T) {
 	t.Parallel()
 
-	client, bridge := netip.MustParseAddr("160.119.74.74"), netip.MustParseAddr("5.6.7.8")
-	member := netip.MustParseAddr("87.107.117.193")
+	client, bridge := netip.MustParseAddr("198.18.3.74"), netip.MustParseAddr("198.18.16.8")
+	member := netip.MustParseAddr("198.18.4.193")
 	for _, length := range []int{32, 33, 148} {
 		payload := make([]byte, length)
 		for index := range payload {
@@ -172,8 +172,8 @@ func TestWrapForBridgeEchoRoundTrip(t *testing.T) {
 func TestUnwrapBridgeRejectsOtherICMPAndProtocols(t *testing.T) {
 	t.Parallel()
 
-	client, bridge := netip.MustParseAddr("160.119.74.74"), netip.MustParseAddr("5.6.7.8")
-	member := netip.MustParseAddr("87.107.117.193")
+	client, bridge := netip.MustParseAddr("198.18.3.74"), netip.MustParseAddr("198.18.16.8")
+	member := netip.MustParseAddr("198.18.4.193")
 	inner := echoReplyPacket(bridge, client, 9300, 9, []byte{4, 0, 0, 9, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12})
 	wrapped := WrapForBridgeEcho(inner, bridge, member, 9300, 9300)
 	for name, change := range map[string]func([]byte){

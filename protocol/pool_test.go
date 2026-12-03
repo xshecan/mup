@@ -17,7 +17,7 @@ func TestControlFramePoolRoundTrip(t *testing.T) {
 		ListenPort:    51899,
 		InstanceNonce: 0x1122334455667788,
 		AdvertisedIP:  netip.MustParseAddr("203.0.113.5"),
-		ReturnIP:      netip.MustParseAddr("194.225.72.0"),
+		ReturnIP:      netip.MustParseAddr("198.18.5.0"),
 		ReturnPrefix:  24,
 	}
 	buffer := make([]byte, ControlFrameLength)
@@ -52,24 +52,24 @@ func TestControlFramePoolValidation(t *testing.T) {
 	}{
 		{"pool and ip together", func(f ControlFrame) ControlFrame {
 			f.Flags = ControlFlagReturnIP | ControlFlagReturnPool
-			f.ReturnIP = netip.MustParseAddr("194.225.72.0")
+			f.ReturnIP = netip.MustParseAddr("198.18.5.0")
 			f.ReturnPrefix = 24
 			return f
 		}, ErrControlFlags},
 		{"balance without pool", func(f ControlFrame) ControlFrame {
 			f.Flags = ControlFlagReturnIP | ControlFlagBalancePerPacket
-			f.ReturnIP = netip.MustParseAddr("194.225.72.10")
+			f.ReturnIP = netip.MustParseAddr("198.18.5.10")
 			return f
 		}, ErrControlFlags},
 		{"pool prefix zero", func(f ControlFrame) ControlFrame {
 			f.Flags = ControlFlagReturnPool
-			f.ReturnIP = netip.MustParseAddr("194.225.72.0")
+			f.ReturnIP = netip.MustParseAddr("198.18.5.0")
 			f.ReturnPrefix = 0
 			return f
 		}, ErrControlPrefix},
 		{"pool prefix 32", func(f ControlFrame) ControlFrame {
 			f.Flags = ControlFlagReturnPool
-			f.ReturnIP = netip.MustParseAddr("194.225.72.10")
+			f.ReturnIP = netip.MustParseAddr("198.18.5.10")
 			f.ReturnPrefix = 32
 			return f
 		}, ErrControlPrefix},
@@ -100,7 +100,7 @@ func TestControlFrameSingleReturnStillValid(t *testing.T) {
 		ListenPort:    51899,
 		InstanceNonce: 1,
 		AdvertisedIP:  netip.MustParseAddr("203.0.113.5"),
-		ReturnIP:      netip.MustParseAddr("194.225.72.10"),
+		ReturnIP:      netip.MustParseAddr("198.18.5.10"),
 	}
 	buffer := make([]byte, ControlFrameLength)
 	if err := EncodeControlFrame(buffer, frame); err != nil {

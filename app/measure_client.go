@@ -180,7 +180,7 @@ func (c *clientController) handleMeasureReply(reply egressProbe) {
 	}
 	slot := int(frame.PathID)
 	current := c.slots[slot]
-	if current == nil || frame.ListenPort != current.group.settings.ListenPort {
+	if current == nil || frame.ListenPort != current.group.listenPort {
 		return
 	}
 	m := c.ingressMeasureLocked(slot)
@@ -289,12 +289,12 @@ func (c *clientController) Members() (api.MemberList, error) {
 		m := c.ingressMeasures[slot]
 		for _, member := range candidateMembers(current.runtimePath()) {
 			entry := api.Member{
-				Direction:  directionIngress,
-				PathID:     slot,
-				ListenPort: current.group.settings.ListenPort,
-				Address:    member.String(),
-				Healthy:    containsAddr(published, member),
-				Degraded:   containsAddr(degraded, member),
+				Direction: directionIngress,
+				PathID:    slot,
+				Server:    current.group.name,
+				Address:   member.String(),
+				Healthy:   containsAddr(published, member),
+				Degraded:  containsAddr(degraded, member),
 			}
 			if m != nil {
 				if tracker := m.members[member]; tracker != nil {

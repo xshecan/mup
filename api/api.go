@@ -62,12 +62,33 @@ type ClientStatus struct {
 	// TokensQuota is the number of peer tokens. A daemon before v0.3.4 does
 	// not send it.
 	TokensQuota uint64 `json:"tokens_quota,omitempty"`
+	// RouterBridges are the router bridges of the client, which send their
+	// peers straight to a WireGuard target without MUP paths.
+	RouterBridges []RouterBridge `json:"router_bridges,omitempty"`
 }
 
-// Group is the set of servers for the peers of one listen port. A group with
-// separate egress paths also has EgressMode and its egress path counts.
+// RouterBridge is one router bridge of a client. Name is its display name,
+// "bridge IP:PORT". Target is the WireGuard endpoint, and Source the address
+// that the client sends from toward it. Peers counts the peers of the bridge.
+type RouterBridge struct {
+	Name   string `json:"name"`
+	Target string `json:"target"`
+	Source string `json:"source"`
+	Peers  int    `json:"peers"`
+}
+
+// Group is one server entry of a client: the set of paths for the peers of one
+// WireGuard target. Server is its name. Listen is its own listen address, as in
+// the configuration, and empty when it has none. Router reports a router
+// entry, so its peers can also reach it on the router listener. WirePort is
+// the listen port that it sends in its frames, by which the mup servers know
+// it. A group with separate egress paths also has EgressMode and its egress
+// path counts.
 type Group struct {
-	ListenPort         uint16 `json:"listen_port"`
+	Server             string `json:"server"`
+	Listen             string `json:"listen,omitempty"`
+	Router             bool   `json:"router,omitempty"`
+	WirePort           uint16 `json:"wire_port"`
 	Mode               string `json:"mode"`
 	Paths              int    `json:"paths"`
 	HealthyPaths       int    `json:"healthy_paths"`
@@ -101,7 +122,8 @@ type ServerStatus struct {
 	Duplicates       uint64 `json:"duplicates"`
 }
 
-// Path is one client path. ListenPort names its group. InUse reports whether
+// Path is one client path. ServerName names its group, the server entry of
+// the configuration, and Server is the address of the mup server. InUse reports whether
 // the mode of the group sends traffic on the path. Direction is "ingress" for an ingress
 // path and "egress" for an egress path of a group with separate egress paths, and
 // empty for a path that carries both directions. An egress path is healthy while
@@ -115,7 +137,7 @@ type Path struct {
 	Direction  string `json:"direction,omitempty"`
 	Bridge     bool   `json:"bridge,omitempty"`
 	BridgeVia  bool   `json:"bridge_via,omitempty"`
-	ListenPort uint16 `json:"listen_port"`
+	ServerName string `json:"server_name"`
 	Server     string `json:"server"`
 	Port       uint16 `json:"port"`
 	// FirstPort and LastPort are the server port range of a path that can
@@ -171,12 +193,15 @@ type Measurement struct {
 }
 
 // Member is one member of the pool of a path, or the one via of a path. A
-// client lists the members of its ingress paths. A server lists the members
-// of the egress paths of each client, and Client then names the client.
+// client lists the members of its ingress paths, and Server names the server
+// entry of each. A server lists the members of the egress paths of each
+// client. Client then names the client, and ListenPort names the group of the
+// client by the listen port in its frames.
 type Member struct {
 	Client     string `json:"client,omitempty"`
 	Direction  string `json:"direction"`
 	PathID     int    `json:"path_id"`
+	Server     string `json:"server,omitempty"`
 	ListenPort uint16 `json:"listen_port,omitempty"`
 	Address    string `json:"address"`
 	Healthy    bool   `json:"healthy"`
@@ -191,9 +216,11 @@ type MemberList struct {
 	Members []Member `json:"members"`
 }
 
-// Peer is one WireGuard peer of a client.
+// Peer is one WireGuard peer of a client. Server names the server entry that
+// the peer goes to.
 type Peer struct {
 	Token       uint32  `json:"token"`
+	Server      string  `json:"server,omitempty"`
 	Address     string  `json:"address"`
 	Local       string  `json:"local"`
 	Interface   string  `json:"interface,omitempty"`
@@ -320,22 +347,22 @@ type Drop struct {
 }
 
 // AddPathRequest adds a client path. Path uses the form of the mup client
-// -u flag: SERVER[%IFACE]:PORT/udp or /icmp. ListenPort names the group. A
-// client with one group accepts zero.
+// -u flag: SERVER[%IFACE]:PORT/udp or /icmp. Server names the server entry of
+// the group. A client with one server entry accepts an empty name.
 type AddPathRequest struct {
-	Path       string `json:"path"`
-	ListenPort uint16 `json:"listen_port,omitempty"`
+	Path   string `json:"path"`
+	Server string `json:"server,omitempty"`
 	// Egress adds an egress path to a group with separate egress paths.
 	Egress bool `json:"egress,omitempty"`
 	// Bridge adds a path through a MUP bridge. Path then names the bridge.
 	Bridge bool `json:"bridge,omitempty"`
 }
 
-// ModeRequest changes the mode of a group. ListenPort names the group. A client
-// with one group accepts zero.
+// ModeRequest changes the mode of a group. Server names the server entry of
+// the group. A client with one server entry accepts an empty name.
 type ModeRequest struct {
-	Mode       string `json:"mode"`
-	ListenPort uint16 `json:"listen_port,omitempty"`
+	Mode   string `json:"mode"`
+	Server string `json:"server,omitempty"`
 	// Egress changes the egress mode of a group with separate egress paths.
 	Egress bool `json:"egress,omitempty"`
 }

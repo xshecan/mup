@@ -152,7 +152,17 @@ enum mup_drop_reason {
 	MUP_DROP_BRIDGE_PACKET = 24,
 	MUP_DROP_BRIDGE_SIZE = 25,
 	MUP_DROP_RATE_LIMIT = 26,
-	MUP_DROP_REASON_COUNT = 27,
+	/*
+	 * A handshake initiation on a routed listener whose mac1 matches the
+	 * router key of no node of the listener.
+	 */
+	MUP_DROP_ROUTER_NO_MATCH = 27,
+	/*
+	 * A packet on a routed listener from an unknown endpoint whose receiver
+	 * index names no node.
+	 */
+	MUP_DROP_ROUTER_UNKNOWN = 28,
+	MUP_DROP_REASON_COUNT = 29,
 };
 
 struct control_v1 {
@@ -208,7 +218,82 @@ struct client_config_v1 {
 };
 
 /*
- * The peers of one listen port use only the paths in path_mask. A group with
+ * MUP_MAX_NODES is the number of client nodes, the groups of path_groups. A
+ * node ID is 0 to MUP_MAX_NODES - 1, the index of the node in the config.
+ */
+#define MUP_MAX_NODES 8
+
+/*
+ * client_listener_key_v1 names a listen address of the client: a local IPv4
+ * address, or 0 for any address, and a port. The port is in host order, like
+ * listen_port of peer_endpoint_key_v1.
+ */
+struct client_listener_key_v1 {
+	__be32 local_ip;
+	__u16 port;
+	__u16 padding;
+};
+
+/*
+ * client_listener_v1 holds the nodes of one listen address, one bit for each
+ * node ID. A listener with routed == 0 has one node, and each peer packet goes
+ * to it. A routed listener picks the node of a peer with the router: from the
+ * mac1 of a handshake initiation, from the endpoint record, or from the
+ * receiver index of router_index_node.
+ */
+struct client_listener_v1 {
+	__u8 node_mask;
+	__u8 routed;
+	__u16 padding;
+};
+
+/*
+ * router_key_v1 is the router key of one node: the BLAKE2s chaining value
+ * after the key block of the keyed BLAKE2s-128 with the mac1 key of the
+ * WireGuard server of the node. Go compresses the key block, so the program
+ * runs only the two message blocks of an initiation. A key with valid == 0 is
+ * unset.
+ */
+struct router_key_v1 {
+	__u32 h[8];
+	__u32 valid;
+	__u32 padding;
+};
+
+/*
+ * A router bridge sends the peers of its node straight to a WireGuard target,
+ * without MUP paths. The client rewrites a peer packet with the token T to
+ * source_ip and the port MUP_ROUTER_BRIDGE_PORT_BASE + T, so the ports are
+ * 61441 to 65535, above the default Linux ephemeral range.
+ */
+#define MUP_ROUTER_BRIDGE_PORT_BASE 61440U
+
+/*
+ * router_bridge_v1 is the router bridge of one node: the target, the source
+ * address toward it, and the interface of the route to it. target_port is in
+ * host order, like the other client ports. A bridge with valid == 0 is unset.
+ */
+struct router_bridge_v1 {
+	__be32 target_ip;
+	__be32 source_ip;
+	__u16 target_port;
+	__u16 padding;
+	__u32 ifindex;
+	__u32 valid;
+};
+
+/*
+ * router_bridge_key_v1 names the target of a router bridge in
+ * router_bridge_by_target. port is in host order.
+ */
+struct router_bridge_key_v1 {
+	__be32 ip;
+	__u16 port;
+	__u16 padding;
+};
+
+/*
+ * The peers of one node use only the paths in path_mask. A group with
  * separate down paths also accepts replies from the down paths in down_mask.
  * The return_ip field is not used.
  */
@@ -479,16 +564,21 @@ struct peer_endpoint_key_v1 {
 	__be16 listen_port;
 };
 
+/* node is the node ID of the endpoint, the key of its group in path_groups. */
 struct peer_token_value_v1 {
 	__be32 peer_token;
-	__u32 padding;
+	__u8 node;
+	__u8 padding[3];
 	__u64 last_seen_ns;
 };
 
+/* node is the node ID of the endpoint, as in its peer_token_value_v1. */
 struct peer_endpoint_value_v1 {
 	struct peer_endpoint_key_v1 endpoint;
 	__u32 ifindex;
 	__u64 last_seen_ns;
+	__u8 node;
+	__u8 padding[7];
 };
 
 struct server_route_value_v1 {
@@ -690,7 +780,12 @@ _Static_assert(sizeof(struct registration_value_v1) == 16, "registration_value_v
 _Static_assert(sizeof(struct registered_path_value_v1) == 40, "registered_path_value_v1 ABI");
 _Static_assert(sizeof(struct peer_endpoint_key_v1) == 12, "peer_endpoint_key_v1 ABI");
 _Static_assert(sizeof(struct peer_token_value_v1) == 16, "peer_token_value_v1 ABI");
-_Static_assert(sizeof(struct peer_endpoint_value_v1) == 24, "peer_endpoint_value_v1 ABI");
+_Static_assert(sizeof(struct peer_endpoint_value_v1) == 32, "peer_endpoint_value_v1 ABI");
+_Static_assert(sizeof(struct client_listener_key_v1) == 8, "client_listener_key_v1 ABI");
+_Static_assert(sizeof(struct client_listener_v1) == 4, "client_listener_v1 ABI");
+_Static_assert(sizeof(struct router_key_v1) == 40, "router_key_v1 ABI");
+_Static_assert(sizeof(struct router_bridge_v1) == 20, "router_bridge_v1 ABI");
+_Static_assert(sizeof(struct router_bridge_key_v1) == 8, "router_bridge_key_v1 ABI");
 _Static_assert(sizeof(struct server_route_value_v1) == 40, "server_route_value_v1 ABI");
 _Static_assert(sizeof(struct server_reverse_value_v1) == 64, "server_reverse_value_v1 ABI");
 _Static_assert(sizeof(struct path_config_v1) == 24, "path_config_v1 ABI");

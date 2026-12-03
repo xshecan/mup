@@ -82,7 +82,7 @@ func TestTheLimitOfAnIngressPathReachesTheDataplaneAndTheAPI(t *testing.T) {
 	}
 	// A path added at run time takes its limit from the route text, and the
 	// weights of the group follow it.
-	added, err := fixture.controller.AddPath("198.51.100.2:9000/udp bw 30mbit", 51820)
+	added, err := fixture.controller.AddPath("198.51.100.2:9000/udp bw 30mbit", "alpha")
 	if err != nil {
 		t.Fatalf("AddPath: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestTheLimitOfAnIngressPathReachesTheDataplaneAndTheAPI(t *testing.T) {
 		t.Fatalf("paths = %#v and %#v, want the limits with the weights 85 and 255", first, second)
 	}
 	// A path without a limit makes the shares equal again.
-	if _, err := fixture.controller.AddPath("198.51.100.3:9000/udp", 51820); err != nil {
+	if _, err := fixture.controller.AddPath("198.51.100.3:9000/udp", "alpha"); err != nil {
 		t.Fatalf("AddPath: %v", err)
 	}
 	fixture.dataplane.mu.Lock()
@@ -118,7 +118,7 @@ func TestTheLimitOfAnIngressPathReachesTheDataplaneAndTheAPI(t *testing.T) {
 		t.Fatalf("weights after the removal = %d and %d, want 85 and 255", first.Weight, second.Weight)
 	}
 	// The weights count only in the balancer mode.
-	if err := fixture.controller.SetMode("failover", 51820); err != nil {
+	if err := fixture.controller.SetMode("failover", "alpha"); err != nil {
 		t.Fatalf("SetMode: %v", err)
 	}
 	fixture.dataplane.mu.Lock()
@@ -144,7 +144,7 @@ func TestAPerMemberLimitOfAnIngressReflectPathKeepsItsMembers(t *testing.T) {
 		t.Fatalf("writeMembers: %v", err)
 	}
 	// A change of the weight writes the path again, and the members follow.
-	if _, err := fixture.controller.AddPath("198.51.100.3:9000/udp", 51820); err != nil {
+	if _, err := fixture.controller.AddPath("198.51.100.3:9000/udp", "alpha"); err != nil {
 		t.Fatalf("AddPath: %v", err)
 	}
 	fixture.dataplane.mu.Lock()
@@ -175,10 +175,10 @@ func TestWithoutABandwidthTheClientWritesNothingNew(t *testing.T) {
 	fixture.dataplane.mu.Lock()
 	before := len(fixture.dataplane.log)
 	fixture.dataplane.mu.Unlock()
-	if _, err := fixture.controller.AddPath("198.51.100.3:9000/udp", 51820); err != nil {
+	if _, err := fixture.controller.AddPath("198.51.100.3:9000/udp", "alpha"); err != nil {
 		t.Fatalf("AddPath: %v", err)
 	}
-	if err := fixture.controller.SetMode("failover", 51820); err != nil {
+	if err := fixture.controller.SetMode("failover", "alpha"); err != nil {
 		t.Fatalf("SetMode: %v", err)
 	}
 	fixture.dataplane.mu.Lock()
@@ -279,7 +279,7 @@ func TestAnEgressLimitFollowsEachEgressRegisterOfALimitedPath(t *testing.T) {
 		}
 	}
 	// A path added at run time with a limit sends it too.
-	if _, err := fixture.controller.AddEgressPath("198.51.100.1:9302/udp bw 1.5gbit", 51820); err != nil {
+	if _, err := fixture.controller.AddEgressPath("198.51.100.1:9302/udp bw 1.5gbit", "alpha"); err != nil {
 		t.Fatalf("AddEgressPath: %v", err)
 	}
 	found := false
@@ -559,7 +559,7 @@ func TestTheLatencyChoiceOfTheClientWritesThePriorities(t *testing.T) {
 		t.Fatalf("priorities after path 2 failed = %v with path %d first, want path 1 first", priorities, fixture.first())
 	}
 	// The order mode writes the configured priorities back.
-	if err := fixture.controller.SetMode("balancer", 51820); err != nil {
+	if err := fixture.controller.SetMode("balancer", "alpha"); err != nil {
 		t.Fatalf("SetMode: %v", err)
 	}
 	fixture.dataplane.mu.Lock()

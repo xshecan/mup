@@ -57,9 +57,9 @@ func (c *DaemonClient) Paths(ctx context.Context) ([]Path, error) {
 	return paths, err
 }
 
-func (c *DaemonClient) AddPath(ctx context.Context, path string, listenPort uint16) (Path, error) {
+func (c *DaemonClient) AddPath(ctx context.Context, path string, server string) (Path, error) {
 	var added Path
-	err := c.do(ctx, http.MethodPost, "/v1/paths", AddPathRequest{Path: path, ListenPort: listenPort}, &added)
+	err := c.do(ctx, http.MethodPost, "/v1/paths", AddPathRequest{Path: path, Server: server}, &added)
 	return added, err
 }
 
@@ -67,14 +67,14 @@ func (c *DaemonClient) DeletePath(ctx context.Context, id int) error {
 	return c.do(ctx, http.MethodDelete, "/v1/paths/"+strconv.Itoa(id), nil, nil)
 }
 
-func (c *DaemonClient) SetMode(ctx context.Context, mode string, listenPort uint16) error {
-	return c.do(ctx, http.MethodPut, "/v1/mode", ModeRequest{Mode: mode, ListenPort: listenPort}, nil)
+func (c *DaemonClient) SetMode(ctx context.Context, mode string, server string) error {
+	return c.do(ctx, http.MethodPut, "/v1/mode", ModeRequest{Mode: mode, Server: server}, nil)
 }
 
 // AddEgressPath adds an egress path to a group with separate egress paths.
-func (c *DaemonClient) AddEgressPath(ctx context.Context, path string, listenPort uint16) (Path, error) {
+func (c *DaemonClient) AddEgressPath(ctx context.Context, path string, server string) (Path, error) {
 	var added Path
-	err := c.do(ctx, http.MethodPost, "/v1/paths", AddPathRequest{Path: path, ListenPort: listenPort, Egress: true}, &added)
+	err := c.do(ctx, http.MethodPost, "/v1/paths", AddPathRequest{Path: path, Server: server, Egress: true}, &added)
 	return added, err
 }
 
@@ -85,9 +85,9 @@ func (c *DaemonClient) ResetDrops(ctx context.Context) error {
 
 // AddBridge adds a path through a MUP bridge to a group with separate egress
 // paths: an ingress path, or an egress path with egress.
-func (c *DaemonClient) AddBridge(ctx context.Context, path string, listenPort uint16, egress bool) (Path, error) {
+func (c *DaemonClient) AddBridge(ctx context.Context, path string, server string, egress bool) (Path, error) {
 	var added Path
-	err := c.do(ctx, http.MethodPost, "/v1/paths", AddPathRequest{Path: path, ListenPort: listenPort, Egress: egress, Bridge: true}, &added)
+	err := c.do(ctx, http.MethodPost, "/v1/paths", AddPathRequest{Path: path, Server: server, Egress: egress, Bridge: true}, &added)
 	return added, err
 }
 
@@ -97,8 +97,8 @@ func (c *DaemonClient) DeleteEgressPath(ctx context.Context, id int) error {
 }
 
 // SetEgressMode changes the egress mode of a group with separate egress paths.
-func (c *DaemonClient) SetEgressMode(ctx context.Context, mode string, listenPort uint16) error {
-	return c.do(ctx, http.MethodPut, "/v1/mode", ModeRequest{Mode: mode, ListenPort: listenPort, Egress: true}, nil)
+func (c *DaemonClient) SetEgressMode(ctx context.Context, mode string, server string) error {
+	return c.do(ctx, http.MethodPut, "/v1/mode", ModeRequest{Mode: mode, Server: server, Egress: true}, nil)
 }
 
 func (c *DaemonClient) Peers(ctx context.Context) (PeerList, error) {

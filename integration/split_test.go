@@ -60,7 +60,8 @@ func TestPrivilegedSplitPaths(t *testing.T) {
   advertise: 10.210.1.1
   control_socket: %s
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       ingress:
         routes: [10.210.1.2:5000/udp]
       egress:
@@ -152,7 +153,7 @@ func TestPrivilegedSplitPaths(t *testing.T) {
 	// passes one copy to the peer.
 	runIP(t, "-n", reflectorNS, "link", "set", "mr"+suffix, "up")
 	waitForEgress("the reflected egress path to come back", [2]bool{true, true})
-	if err := clientAPI.SetEgressMode(context.Background(), "repeater", 0); err != nil {
+	if err := clientAPI.SetEgressMode(context.Background(), "repeater", ""); err != nil {
 		t.Fatalf("set egress mode: %v", err)
 	}
 	waitFor(t, 20*time.Second, "the server to take the repeater mode", state, func() (bool, error) {

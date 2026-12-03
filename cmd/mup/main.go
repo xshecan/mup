@@ -22,21 +22,27 @@ const usage = `usage:
   mup server -p PORT[-LAST] -r TARGET_IP:PORT [--target-ingress] [--control-socket PATH]
   mup client -p LISTEN_PORT -u "SERVER_IP[%IFACE]:PORT[-LAST]/udp|icmp [via RETURN_IP] [ROUTE_OPTIONS]" [-u ...] -s CLIENT_IP
              [-r RETURN_IP] [--mode failover|balancer|repeater] [--tolerance PERCENT] [--prefer latency|order]
-             [--control-socket PATH]
+             [--name NAME] [--control-socket PATH]
   mup client -p LISTEN_PORT --ingress "SERVER_IP[%IFACE]:PORT[-LAST]/udp|icmp [ROUTE_OPTIONS]" [--ingress ...]
              --egress "SERVER_IP:PORT/udp|icmp [via RETURN_IP] [ROUTE_OPTIONS] [bridge BRIDGE_IP]" [--egress ...] -s CLIENT_IP
              [--ingress-bridge "BRIDGE_IP[%IFACE]:PORT[-LAST]/udp|icmp [ROUTE_OPTIONS]"] [--ingress-bridge ...]
              [--egress-bridge "BRIDGE_IP:PORT/udp|icmp [via RETURN_IP] [ROUTE_OPTIONS]"] [--egress-bridge ...]
              [--ingress-mode MODE] [--egress-mode MODE]
              [--ingress-tolerance PERCENT] [--ingress-prefer latency|order]
-             [--egress-tolerance PERCENT] [--egress-prefer latency|order] [--control-socket PATH]
+             [--egress-tolerance PERCENT] [--egress-prefer latency|order] [--name NAME] [--control-socket PATH]
   mup bridge -s SERVER_IP -p PORT[-LAST] [-a CIDR] [-a ...] [--control-socket PATH]
 
   ROUTE_OPTIONS, in this order: [src FIRST-LAST] [bw RATE [per-member]]
     bw RATE limits the data on the route, such as bw 10mbit, 500kbit or 1.5gbit
     (kbit, mbit, gbit, or kbps, mbps, gbps; from 8kbit to 100gbit). per-member gives
     each member of the via its own limit, and needs a via.
+
+  The client flags make one server entry. --name gives its name, and the
+  default is "default". The flags have no router. Use a configuration file for that.
 `
+
+// defaultServerName is the name of the one server entry of the client flags.
+const defaultServerName = "default"
 
 type applicationRunner func(context.Context, config.App) error
 
@@ -145,7 +151,7 @@ func parseClientArgs(args []string) (*config.Client, error) {
 	fs.SetOutput(io.Discard)
 	var rawPaths, rawIngress, rawEgress, rawIngressBridges, rawEgressBridges stringList
 	var port int
-	var advertisedText, returnIPText, modeName, ingressModeName, egressModeName, controlSocket string
+	var advertisedText, returnIPText, modeName, ingressModeName, egressModeName, controlSocket, name string
 	var toleranceText, preferName, ingressToleranceText, ingressPreferName, egressToleranceText, egressPreferName string
 	fs.IntVar(&port, "p", 0, "local WireGuard UDP listen port")
 	fs.Var(&rawPaths, "u", "server path as IPv4:PORT/udp or /icmp, where PORT can be a range FIRST-LAST, with an optional via, src, and bw RATE")
@@ -165,6 +171,7 @@ func parseClientArgs(args []string) (*config.Client, error) {
 	fs.StringVar(&returnIPText, "r", "", "return IPv4 of each -u path without its own via")
 	fs.StringVar(&modeName, "mode", "failover", "failover, balancer, or repeater")
 	fs.StringVar(&controlSocket, "control-socket", api.DefaultClientSocket, "Unix socket for mupctl, or empty to disable")
+	fs.StringVar(&name, "name", defaultServerName, "name of the server entry")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
@@ -175,6 +182,10 @@ func parseClientArgs(args []string) (*config.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := config.ValidateServerName(name); err != nil {
+		return nil, fmt.Errorf("client --name: %w", err)
+	}
+	listen := config.Listen{Port: listenPort}
 	advertised, err := parseRequiredIPv4(advertisedText, "client -s")
 	if err != nil {
 		return nil, err
@@ -196,7 +207,7 @@ func parseClientArgs(args []string) (*config.Client, error) {
 		if len(rawPaths) > 0 || set["mode"] || set["tolerance"] || set["prefer"] || set["r"] {
 			return nil, errors.New("use -u, -r, --mode, --tolerance, and --prefer, or --ingress, --egress, the bridges, --ingress-mode, --egress-mode, --ingress-tolerance, --ingress-prefer, --egress-tolerance, and --egress-prefer, not both")
 		}
-		return parseSplitClientArgs(listenPort, advertised, controlSocket, split)
+		return parseSplitClientArgs(name, listen, advertised, controlSocket, split)
 	}
 	mode, err := config.ParseMode(modeName)
 	if err != nil {
@@ -220,7 +231,7 @@ func parseClientArgs(args []string) (*config.Client, error) {
 	client := &config.Client{
 		AdvertisedIP:  advertised,
 		ControlSocket: controlSocket,
-		Groups:        []config.Group{{ListenPort: listenPort, Mode: mode, Paths: paths, Tolerance: tolerance, Prefer: prefer}},
+		Groups:        []config.Group{{Name: name, Listen: listen, Mode: mode, Paths: paths, Tolerance: tolerance, Prefer: prefer}},
 	}
 	if err := client.Validate(); err != nil {
 		return nil, err
@@ -264,7 +275,7 @@ func (s splitArgs) any() bool {
 
 // parseSplitClientArgs builds a group with separate ingress paths and egress paths.
 // The routes of each direction come first, then its bridges.
-func parseSplitClientArgs(listenPort uint16, advertised netip.Addr, controlSocket string, split splitArgs) (*config.Client, error) {
+func parseSplitClientArgs(name string, listen config.Listen, advertised netip.Addr, controlSocket string, split splitArgs) (*config.Client, error) {
 	if len(split.ingress)+len(split.ingressBridges) == 0 || len(split.egress)+len(split.egressBridges) == 0 {
 		return nil, errors.New("the ingress paths and the egress paths go together: give --ingress or --ingress-bridge, and --egress or --egress-bridge")
 	}
@@ -285,7 +296,7 @@ func parseSplitClientArgs(listenPort uint16, advertised netip.Addr, controlSocke
 		return nil, err
 	}
 	group := config.Group{
-		ListenPort: listenPort, Mode: ingressMode, EgressMode: egressMode,
+		Name: name, Listen: listen, Mode: ingressMode, EgressMode: egressMode,
 		Tolerance: ingressTolerance, Prefer: ingressPrefer, EgressTolerance: egressTolerance, EgressPrefer: egressPrefer,
 	}
 	for _, part := range []struct {

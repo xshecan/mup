@@ -15,13 +15,13 @@ func percent(value float64) *float64 { return &value }
 
 func measuredPaths() []api.Path {
 	return []api.Path{
-		{ID: 0, ListenPort: 51820, Server: "203.0.113.5", Port: 9000, Transport: "udp", Healthy: true, InUse: true, RTTSeconds: 0.0123,
+		{ID: 0, ServerName: "alpha", Server: "203.0.113.5", Port: 9000, Transport: "udp", Healthy: true, InUse: true, RTTSeconds: 0.0123,
 			Measurement: api.Measurement{LossPercent: percent(0.4), LossLongPercent: percent(0.2), ProbeLossPercent: percent(1.5),
 				RTTAvgSeconds: 0.0152, RTTJitterSeconds: 0.0008, RateBitsPerSecond: 12.4e6}},
-		{ID: 1, ListenPort: 51820, Server: "203.0.113.6", Port: 9000, Transport: "udp", Healthy: true, RTTSeconds: 0.02,
+		{ID: 1, ServerName: "alpha", Server: "203.0.113.6", Port: 9000, Transport: "udp", Healthy: true, RTTSeconds: 0.02,
 			Measurement: api.Measurement{ProbeLossPercent: percent(12.5)}},
-		{ID: 2, ListenPort: 51820, Server: "203.0.113.7", Port: 9000, Transport: "icmp"},
-		{ID: 3, ListenPort: 51820, Server: "203.0.113.8", Port: 9000, Transport: "udp", Healthy: true,
+		{ID: 2, ServerName: "alpha", Server: "203.0.113.7", Port: 9000, Transport: "icmp"},
+		{ID: 3, ServerName: "alpha", Server: "203.0.113.8", Port: 9000, Transport: "udp", Healthy: true,
 			Measurement: api.Measurement{LossLongPercent: percent(0), RateBitsPerSecond: 850e3}},
 	}
 }
@@ -113,14 +113,14 @@ func TestMembersOfAClient(t *testing.T) {
 
 	var out strings.Builder
 	printMembers(&out, []api.Member{
-		{Direction: "ingress", PathID: 4, ListenPort: 51820, Address: "198.51.100.1", Healthy: true,
+		{Direction: "ingress", PathID: 4, Server: "alpha", Address: "198.51.100.1", Healthy: true,
 			Measurement: api.Measurement{ProbeLossPercent: percent(0), RTTAvgSeconds: 0.0152, RTTJitterSeconds: 0.0008}},
-		{Direction: "ingress", PathID: 4, ListenPort: 51820, Address: "198.51.100.2"},
+		{Direction: "ingress", PathID: 4, Server: "alpha", Address: "198.51.100.2"},
 	})
 	if strings.Fields(out.String())[0] != "PATH" || strings.Contains(out.String(), "CLIENT") {
 		t.Fatalf("client members:\n%s", out.String())
 	}
-	for _, cell := range []string{"ingress 4", "51820", "198.51.100.1", "healthy", "15.2ms", "800µs", "0.0%", "unhealthy"} {
+	for _, cell := range []string{"ingress 4", "SERVER", "alpha", "198.51.100.1", "healthy", "15.2ms", "800µs", "0.0%", "unhealthy"} {
 		if !strings.Contains(out.String(), cell) {
 			t.Fatalf("members output misses %q:\n%s", cell, out.String())
 		}
@@ -235,10 +235,10 @@ func TestGroupsShowTheSettingsNextToTheMode(t *testing.T) {
 
 	var out strings.Builder
 	printGroups(&out, []api.Group{
-		{ListenPort: 51820, Mode: "failover", Prefer: "latency", TolerancePercent: 5, EgressMode: "balancer", EgressTolerancePercent: 2.5, Paths: 2, HealthyPaths: 2, EgressPaths: 1, HealthyEgressPaths: 1},
-		{ListenPort: 51821, Mode: "repeater", Paths: 1, HealthyPaths: 1},
+		{Server: "alpha", Listen: "51820", Mode: "failover", Prefer: "latency", TolerancePercent: 5, EgressMode: "balancer", EgressTolerancePercent: 2.5, Paths: 2, HealthyPaths: 2, EgressPaths: 1, HealthyEgressPaths: 1},
+		{Server: "beta", Listen: "51821", Mode: "repeater", Paths: 1, HealthyPaths: 1},
 	})
-	for _, want := range []string{"failover (latency, tolerance 5%)", "balancer (tolerance 2.5%)", "51821   repeater "} {
+	for _, want := range []string{"failover (latency, tolerance 5%)", "balancer (tolerance 2.5%)", "beta     51821    repeater "} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("groups output misses %q:\n%s", want, out.String())
 		}
@@ -246,7 +246,7 @@ func TestGroupsShowTheSettingsNextToTheMode(t *testing.T) {
 	t.Log("\n" + out.String())
 
 	var plain strings.Builder
-	printGroups(&plain, []api.Group{{ListenPort: 51820, Mode: "failover", Paths: 1, HealthyPaths: 1}})
+	printGroups(&plain, []api.Group{{Server: "alpha", Listen: "51820", Mode: "failover", Paths: 1, HealthyPaths: 1}})
 	if strings.Contains(plain.String(), "(") {
 		t.Fatalf("plain groups output has settings:\n%s", plain.String())
 	}
@@ -257,10 +257,10 @@ func TestDegradedPathsShowTheirState(t *testing.T) {
 
 	var out strings.Builder
 	printPaths(&out, []api.Path{
-		{ID: 0, ListenPort: 51820, Server: "203.0.113.5", Port: 9000, Transport: "udp", Healthy: true, InUse: true},
-		{ID: 1, ListenPort: 51820, Server: "203.0.113.6", Port: 9000, Transport: "udp", Healthy: true, Degraded: true, Reason: "loss 12.5% above 5%"},
-		{ID: 2, ListenPort: 51820, Server: "203.0.113.7", Port: 9000, Transport: "udp", Degraded: true},
-		{ID: 3, ListenPort: 51820, Server: "203.0.113.8", Port: 9000, Transport: "udp", Healthy: true},
+		{ID: 0, ServerName: "alpha", Server: "203.0.113.5", Port: 9000, Transport: "udp", Healthy: true, InUse: true},
+		{ID: 1, ServerName: "alpha", Server: "203.0.113.6", Port: 9000, Transport: "udp", Healthy: true, Degraded: true, Reason: "loss 12.5% above 5%"},
+		{ID: 2, ServerName: "alpha", Server: "203.0.113.7", Port: 9000, Transport: "udp", Degraded: true},
+		{ID: 3, ServerName: "alpha", Server: "203.0.113.8", Port: 9000, Transport: "udp", Healthy: true},
 	}, false, testNow)
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	for i, want := range []string{"active", "degraded", "unhealthy", "standby"} {
@@ -312,10 +312,10 @@ func TestMembersShowDegraded(t *testing.T) {
 
 	var out strings.Builder
 	printMembers(&out, []api.Member{
-		{Direction: "ingress", PathID: 4, ListenPort: 51820, Address: "198.51.100.1", Healthy: true, Degraded: true,
+		{Direction: "ingress", PathID: 4, Server: "alpha", Address: "198.51.100.1", Healthy: true, Degraded: true,
 			Measurement: api.Measurement{ProbeLossPercent: percent(12.5)}},
-		{Direction: "ingress", PathID: 4, ListenPort: 51820, Address: "198.51.100.2", Degraded: true},
-		{Direction: "ingress", PathID: 4, ListenPort: 51820, Address: "198.51.100.3", Healthy: true},
+		{Direction: "ingress", PathID: 4, Server: "alpha", Address: "198.51.100.2", Degraded: true},
+		{Direction: "ingress", PathID: 4, Server: "alpha", Address: "198.51.100.3", Healthy: true},
 	})
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	for i, want := range []string{"degraded", "unhealthy", "healthy"} {
@@ -330,11 +330,11 @@ func TestWidePathsShowTheBandwidthLimit(t *testing.T) {
 	t.Parallel()
 
 	paths := []api.Path{
-		{ID: 0, ListenPort: 51820, Server: "203.0.113.5", Port: 9000, Transport: "udp",
+		{ID: 0, ServerName: "alpha", Server: "203.0.113.5", Port: 9000, Transport: "udp",
 			BandwidthBitsPerSecond: 10e6, Measurement: api.Measurement{RateBitsPerSecond: 8.5e6}},
-		{ID: 1, ListenPort: 51820, Server: "203.0.113.6", Port: 9000, Transport: "udp",
+		{ID: 1, ServerName: "alpha", Server: "203.0.113.6", Port: 9000, Transport: "udp",
 			BandwidthBitsPerSecond: 500e3, BandwidthPerMember: true},
-		{ID: 2, ListenPort: 51820, Server: "203.0.113.7", Port: 9000, Transport: "udp"},
+		{ID: 2, ServerName: "alpha", Server: "203.0.113.7", Port: 9000, Transport: "udp"},
 	}
 	var out strings.Builder
 	printPaths(&out, paths, true, testNow)

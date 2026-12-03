@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	dropReasonCount = int(protocol.DropRateLimit) + 1
+	dropReasonCount = int(protocol.DropRouterUnknown) + 1
 	eventRecordSize = 32
 )
 

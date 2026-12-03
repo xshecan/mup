@@ -38,7 +38,7 @@ func daemonOptions(appConfig config.App, logger *log.Logger) fx.Option {
 	var role fx.Option
 	switch {
 	case appConfig.Client != nil:
-		role = clientModule(*appConfig.Client)
+		role = clientModule(*appConfig.Client, appConfig.Router)
 	case appConfig.Server != nil:
 		role = serverModule(*appConfig.Server)
 	default:
@@ -59,10 +59,11 @@ func daemonOptions(appConfig config.App, logger *log.Logger) fx.Option {
 	)
 }
 
-func clientModule(client config.Client) fx.Option {
+func clientModule(client config.Client, router *config.Router) fx.Option {
 	return fx.Module("client",
 		fx.Supply(client),
 		fx.Provide(
+			func() *config.Router { return router },
 			newClientPathOpener,
 			func() controlSocket { return controlSocket(client.ControlSocket) },
 			func(plan runtimePlan) dataplane.ClientSettings { return *plan.client },

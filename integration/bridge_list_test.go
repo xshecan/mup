@@ -113,12 +113,14 @@ func TestPrivilegedBridgeWithTwoEntries(t *testing.T) {
   advertise: %[1]s
   control_socket: %[2]s
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       ingress:
         bridges: [%[3]s:5000/udp]
       egress:
         bridges: [%[3]s:5001/udp]
-    - port: 51821
+    - server: beta
+      listen: 51821
       ingress:
         bridges: [%[3]s:5100/udp]
       egress:
@@ -156,9 +158,9 @@ func TestPrivilegedBridgeWithTwoEntries(t *testing.T) {
 			if !path.Bridge || !path.Healthy {
 				return false, nil
 			}
-			healthy[fmt.Sprintf("%d/%s", path.ListenPort, path.Direction)]++
+			healthy[path.ServerName+"/"+path.Direction]++
 		}
-		for _, key := range []string{"51820/ingress", "51820/egress", "51821/ingress", "51821/egress"} {
+		for _, key := range []string{"alpha/ingress", "alpha/egress", "beta/ingress", "beta/egress"} {
 			if healthy[key] != 1 {
 				return false, nil
 			}

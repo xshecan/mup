@@ -66,12 +66,14 @@ client:
   advertise: 192.0.2.10
   control_socket: ""
   servers:
-    - port: 51820
+    - server: n51820
+      listen: 51820
       mode: repeater
       routes:
-        - 203.0.113.5:5000/udp via 1.1.1.1
-        - 203.0.113.6%eth1:5000/icmp via 9.9.9.9
-    - port: 51821
+        - 203.0.113.5:5000/udp via 198.18.18.1
+        - 203.0.113.6%eth1:5000/icmp via 198.18.19.9
+    - server: n51821
+      listen: 51821
       routes:
         - 198.51.100.20:6000/udp
 `))
@@ -89,14 +91,14 @@ client:
 		t.Fatalf("control socket = %q, want it turned off", client.ControlSocket)
 	}
 	first, second := client.Groups[0], client.Groups[1]
-	if first.ListenPort != 51820 || first.Mode != ModeRepeater || first.Paths[0].ReturnIP != netip.MustParseAddr("1.1.1.1") {
+	if first.Listen.Port != 51820 || first.Mode != ModeRepeater || first.Paths[0].ReturnIP != netip.MustParseAddr("198.18.18.1") {
 		t.Fatalf("first group = %#v", first)
 	}
-	want := Path{Server: netip.MustParseAddr("203.0.113.6"), ServerPort: 5000, Transport: protocol.TransportICMP, Interface: "eth1", ReturnIP: netip.MustParseAddr("9.9.9.9")}
+	want := Path{Server: netip.MustParseAddr("203.0.113.6"), ServerPort: 5000, Transport: protocol.TransportICMP, Interface: "eth1", ReturnIP: netip.MustParseAddr("198.18.19.9")}
 	if len(first.Paths) != 2 || first.Paths[1] != want {
 		t.Fatalf("first group paths = %#v", first.Paths)
 	}
-	if second.ListenPort != 51821 || second.Mode != ModeFailover || second.Paths[0].ReturnIP.IsValid() || second.Paths[0].ServerPort != 6000 {
+	if second.Listen.Port != 51821 || second.Mode != ModeFailover || second.Paths[0].ReturnIP.IsValid() || second.Paths[0].ServerPort != 6000 {
 		t.Fatalf("second group = %#v", second)
 	}
 }
@@ -108,7 +110,8 @@ func TestLoadClientDefaultControlSocket(t *testing.T) {
 client:
   advertise: 192.0.2.10
   servers:
-    - port: 51820
+    - server: n51820
+      listen: 51820
       routes: [203.0.113.5:5000/udp]
 `))
 	if err != nil {
@@ -137,7 +140,7 @@ server:
 func TestLoadRejectsInvalidFiles(t *testing.T) {
 	t.Parallel()
 
-	const client = "client:\n  advertise: 192.0.2.10\n  servers:\n    - port: 51820\n"
+	const client = "client:\n  advertise: 192.0.2.10\n  servers:\n    - server: n51820\n      listen: 51820\n"
 	const server = "server:\n  port: 5000\n  target: 198.51.100.7:51820\n"
 	tests := []struct {
 		name    string
@@ -150,7 +153,7 @@ func TestLoadRejectsInvalidFiles(t *testing.T) {
 		{"unknown top-level key", server + "extra: 1\n", "extra"},
 		{"bad mode", client + "      mode: sideways\n      routes: [203.0.113.5:5000/udp]\n", "sideways"},
 		{"bad path", client + "      routes: [203.0.113.5:5000/tcp]\n", "203.0.113.5:5000/tcp"},
-		{"null path", client + "      routes: [~]\n", "server 51820: route 0"},
+		{"null path", client + "      routes: [~]\n", "server n51820: route 0"},
 		{"no paths", client, "at least one route"},
 		{"no groups", "client:\n  advertise: 192.0.2.10\n", "at least one server"},
 		{"unknown group key", client + "      routes: [203.0.113.5:5000/udp]\n      moode: repeater\n", "moode"},

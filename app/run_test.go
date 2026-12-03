@@ -24,7 +24,7 @@ func TestDaemonOptionsResolveEveryDependency(t *testing.T) {
 	roles := map[string]config.App{
 		"client": {Client: &config.Client{
 			AdvertisedIP: netip.MustParseAddr("192.0.2.10"),
-			Groups:       []config.Group{{ListenPort: 51820, Paths: []config.Path{path}}},
+			Groups:       []config.Group{{Name: "alpha", Listen: config.Listen{Port: 51820}, Paths: []config.Path{path}}},
 		}},
 		"server": {Server: &config.Server{Port: config.SinglePort(5000), Target: netip.MustParseAddrPort("198.51.100.7:51820")}},
 		"bridge": {Bridge: &config.Bridge{Server: netip.MustParseAddr("198.51.100.1"), Port: config.SinglePort(9000)}},

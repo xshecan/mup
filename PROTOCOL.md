@@ -10,21 +10,22 @@ This document describes version 1 of the MUP protocol as the code implements it.
 4. [Packet rewrites](#packet-rewrites)
 5. [Transports and return modes](#transports-and-return-modes)
 6. [Packet flow](#packet-flow)
-7. [Path selection](#path-selection)
-8. [Control plane](#control-plane)
-9. [Path health](#path-health)
-10. [Path measurement](#path-measurement)
-11. [Loss tolerance and latency choice](#loss-tolerance-and-latency-choice)
-12. [Bandwidth limit](#bandwidth-limit)
-13. [Dataplane state](#dataplane-state)
-14. [Lifetimes and cleanup](#lifetimes-and-cleanup)
-15. [Input rules](#input-rules)
-16. [Drop reasons](#drop-reasons)
-17. [Attachment and restarts](#attachment-and-restarts)
-18. [Observability](#observability)
-19. [Control socket](#control-socket)
-20. [Trust model](#trust-model)
-21. [Limits](#limits)
+7. [Router](#router)
+8. [Path selection](#path-selection)
+9. [Control plane](#control-plane)
+10. [Path health](#path-health)
+11. [Path measurement](#path-measurement)
+12. [Loss tolerance and latency choice](#loss-tolerance-and-latency-choice)
+13. [Bandwidth limit](#bandwidth-limit)
+14. [Dataplane state](#dataplane-state)
+15. [Lifetimes and cleanup](#lifetimes-and-cleanup)
+16. [Input rules](#input-rules)
+17. [Drop reasons](#drop-reasons)
+18. [Attachment and restarts](#attachment-and-restarts)
+19. [Observability](#observability)
+20. [Control socket](#control-socket)
+21. [Trust model](#trust-model)
+22. [Limits](#limits)
 
 ## Terms
 
@@ -37,9 +38,13 @@ This document describes version 1 of the MUP protocol as the code implements it.
 | Egress path | A way that the server sends the replies of a group to the client. One `egress` route sets one egress path. |
 | Bridge | A host that runs `mup bridge` between the clients and its servers. It has up to 8 entries, each with one server. One `bridges` entry sets one ingress path or egress path through it. An egress route with a `bridge` suffix also sets one egress path through it. |
 | Bridge wrapper | The 20 bytes after the IPv4 header of a bridge reply: a UDP or ICMP Echo header, and the bridge header. |
-| Group | One listen port with its mode and its paths. Each path has an optional return IP. |
+| Group | One server entry of the client, named by its `server` key. It has a mode, its paths, and a listen address, a router entry, or both. Each path has an optional return IP. |
+| Server ID | The index of a group in `client.servers`, from 0 to 7. The client programs key `path_groups` and the peer records by it. |
 | Port | The number in `-u SERVER:PORT` and in server `-p`. For UDP, it is the destination port. For ICMP, it is the Echo identifier. |
-| Listen port | The client `-p` port of a group. The peers send to it, and egress packets arrive on it. |
+| Listen port | The port of the `listen` of a group, or the client `-p` port. The peers send to it, and egress packets arrive on it. |
+| Listener | One listen address of the client: a local IPv4 address, or any address, and a port. A listener has the server IDs of its groups. |
+| Router | A listener that several groups share. It picks the group of a peer from its WireGuard handshake. See [Router](#router). |
+| Wire port | The listen port that a group sends in its REGISTER frames. It is the own listen port of the group, or the router port when the group has no own listen. |
 | Advertised IP | The client address in client `-s`. The server sends all replies to it. |
 | Source range | The values that the data packets of a path take as UDP source port or ICMP Echo identifier. `src FIRST-LAST` sets it. |
 | Path tag | The 4 bits of the ICMP Echo sequence that name a path with a source range. |
@@ -72,11 +77,11 @@ MUP has three ingress programs. `mup_client_ingress` runs on the client host, `m
   <img alt="Two path groups and their targets" src=".docs/images/groups-light.svg">
 </picture>
 
-A client can serve several WireGuard targets, with one group for each. A group joins one listen port to a mode and a set of paths, and each path has an optional return IP. The port that a peer sends to selects its group. All servers of a group must forward to the same target, because a WireGuard handshake fails against another identity.
+A client can serve several WireGuard targets, with one group for each. A group joins a mode and a set of paths, and each path has an optional return IP. A client has at most 8 groups, and the order in `client.servers` gives their server IDs. The port that a peer sends to selects its group. Several groups can also share one port, and the [router](#router) then selects the group. All servers of a group must forward to the same target, because a WireGuard handshake fails against another identity.
 
 The groups share the advertised IP, the instance nonce, the eight path slots, and the pool of tokens. A token is unique in the client, so an egress token gives the peer and its group. The client never moves a peer to another group.
 
-The client configuration rejects one server address and port in two groups. The server keeps the listen port and the return IP of each registered path. It copies the listen port to each route that arrives on the path, and a reply goes to the listen port of its route. Two groups of one client key can thus use one server.
+The client configuration rejects one server address and port in two groups. The server keeps the wire port and the return IP of each registered path. It copies the wire port to each route that arrives on the path, and a reply goes to the wire port of its route. Two groups of one client key can thus use one server, if their wire ports differ. The configuration rejects two groups with one wire port and one server address.
 
 ## The peer token
 
@@ -133,7 +138,7 @@ The client accepts an egress packet only from a source that a path of the group 
 
 ### Return pools
 
-A return pool is a range of return IPs, for example `via 94.184.45.48/28`. The base must be the network address of the range.
+A return pool is a range of return IPs, for example `via 198.18.11.48/28`. The base must be the network address of the range.
 
 The server picks one member of the pool for each egress packet. In the per-peer balance mode, all packets of one peer use one member. In the per-packet mode, a peer keeps its member while its packets flow. When the packets of a peer pause for more than 10 ms, the peer moves to the next healthy member. The first member of a peer is the one that the per-peer mode gives. That member is the hash of the peer token. A pool has at most 16 members, and only a healthy member carries packets. If a pool has no healthy member, the server drops the packet and counts reason 15.
 
@@ -162,7 +167,7 @@ An ingress path has no return IP. The client also accepts a reply from the serve
 
 ### Source range
 
-Every data packet of a path has a source value: the UDP source port, or the ICMP Echo identifier. Without a source range, this value is fixed. An ingress UDP packet leaves from the listen port of its group. An egress UDP packet leaves from the server port of the path. An ICMP packet of either direction has the server port of the path as its identifier.
+Every data packet of a path has a source value: the UDP source port, or the ICMP Echo identifier. Without a source range, this value is fixed. An ingress UDP packet leaves from the wire port of its group, which is the router port for a group without its own listen. An egress UDP packet leaves from the server port of the path. An ICMP packet of either direction has the server port of the path as its identifier.
 
 A route with `src FIRST-LAST` has a source range. Each data packet of its path then takes a random value of the range. FIRST and LAST are from 1 to 65535. A network that limits one flow then sees many flows, and the packets can take different roads. The control frames keep the fixed port of the route.
 
@@ -228,13 +233,14 @@ One round trip has four legs. The value under each arrow shows WireGuard bytes 1
 
 ### Client ingress
 
-A peer sends a UDP packet to the listen port of a group. The client program then does these steps:
+A peer sends a UDP packet to a listen address of the client. The client program then does these steps:
 
 1. It makes sure that the packet is a valid WireGuard message with zero reserved bytes.
-2. It looks up the token of the peer endpoint. A new peer gets a token from `free_peer_tokens`. If the source IP of the new peer already has 1024 routes, the program drops the packet and counts reason 21.
-3. It picks one healthy path of the group. In repeater mode, it picks every healthy path of the group.
-4. It writes the token and rewrites the headers for the path. If the path has a source range, the source port or the identifier is a random value of the range. An ICMP packet then also gets the path tag.
-5. It sends the packet out of the path interface with `bpf_redirect_neigh`, which resolves the next hop.
+2. It looks up the listener in `client_listeners`, first by the destination address and port, then by any address and the port. A packet to no listener goes on to the kernel. An unrouted listener has one server ID, and the packet goes to that group. On a routed listener, the program finds the group as the [Router](#router) section describes. If it finds none, it drops the packet and counts reason 27 or 28. If the group is a [router bridge](#router-bridge), the program follows that section and not the steps below.
+3. It looks up the token of the peer endpoint. A new peer gets a token from `free_peer_tokens`. If the source IP of the new peer already has 1024 routes, the program drops the packet and counts reason 21. The endpoint record keeps the server ID of the group.
+4. It picks one healthy path of the group. In repeater mode, it picks every healthy path of the group.
+5. It writes the token and rewrites the headers for the path. If the path has a source range, the source port or the identifier is a random value of the range. An ICMP packet then also gets the path tag.
+6. It sends the packet out of the path interface with `bpf_redirect_neigh`, which resolves the next hop.
 
 In repeater mode, the program sends a clone on each healthy path of the group except the last one. For each clone, a FIB lookup gives the output interface and the MAC addresses. The original packet goes out on the last healthy path.
 
@@ -284,13 +290,109 @@ If the target checksum offload is on, the reply has `CHECKSUM_PARTIAL`. The prog
 
 A packet with a nonzero token arrives at the advertised IP. The client program then does these steps:
 
-1. It makes sure that a UDP packet goes to the listen port of a group.
+1. It makes sure that a UDP packet goes to a listener of the client.
 2. It makes sure that an ICMP packet is an Echo Reply with the port of an ICMP path. For a tagged packet, it finds the path by the tag and makes sure that the identifier is in the range of the path.
 3. It makes sure that the message is valid WireGuard with a token from 1 to 4095.
-4. It finds the peer endpoint by the token. The listen port of the endpoint gives the group.
+4. It finds the peer endpoint by the token. The server ID of the endpoint gives the group.
 5. It makes sure that the source is an expected source for that group, as the return modes section describes.
 6. It clears the token and rewrites the packet to UDP, from the listen address to the peer.
-7. It sends the packet out of the interface where the traffic of the peer arrives.
+7. If the listener is routed and the message is a handshake response, it records the sender index of the message with the server ID in `router_index_node`. See [Router](#router).
+8. It sends the packet out of the interface where the traffic of the peer arrives.
+
+## Router
+
+The router lets several groups share one listen address. The listener of the router has a flag, `routed`, in `client_listeners`, and its mask holds the server IDs of the groups on it. The wire format does not change. The control frames, the data packets, and the server programs are the same as without a router.
+
+### The mac1 field
+
+A WireGuard handshake initiation has 148 bytes. Bytes 0 to 115 hold the type, the sender index, the ephemeral key, the encrypted static key, and the encrypted timestamp. Bytes 116 to 131 hold mac1, and bytes 132 to 147 hold mac2. The initiator computes mac1 from the public key of the responder:
+
+```text
+mac1_key = BLAKE2s-256("mac1----" || responder public key)
+mac1     = BLAKE2s-128(key = mac1_key, data = bytes 0..115)
+```
+
+The second line is the keyed BLAKE2s with a 32-byte key and a 16-byte output. So mac1 is a proof of the public key, and nobody needs the private key to check it.
+
+The configuration holds `mac1_key` for each group on the router, in the form `h1:` and the base64 of the 32 bytes. It does not hold the public key. The command `mupctl hash-key` computes it. Go computes the BLAKE2s state after the key block of each key and writes it to `router_keys`. So the program runs only the two message blocks of the initiation for each candidate group. The program keeps its working values in the per-CPU map `router_scratch`, which is not pinned. The loop over the groups has the constant bound of 8.
+
+### Picking the group
+
+The program looks up the listener of the packet. If the listener is not routed, its one group gets the packet. On a routed listener, the program follows these rules in order:
+
+1. A handshake initiation (type 1) goes to the first group of the listener whose mac1 matches. If no group matches, the program drops the packet and counts reason 27 `ROUTER_NO_MATCH`. A packet that is too short to read its type counts reason 6.
+2. Any other packet from a known peer endpoint goes to the group in the record of that endpoint.
+3. A transport packet (type 4) or a cookie reply (type 3) from an unknown endpoint goes to the group of its receiver index. The receiver index is at bytes 4 to 7. If `router_index_node` has no entry for the index, the program drops the packet and counts reason 28 `ROUTER_UNKNOWN`.
+4. Any other packet from an unknown endpoint counts reason 28.
+
+A handshake initiation also moves an existing endpoint record to the group of its mac1, so a peer can start a session with another target from the same address.
+
+### Index learning
+
+A peer that roams sends transport packets from a new address, with no new handshake. The router learns the group from the receiver index. The server answers each handshake initiation with a handshake response (type 2). The response has the sender index of the target at bytes 4 to 7. The peer copies this number into the receiver index of each later transport packet.
+
+When the client egress program rewrites a handshake response for a peer on a routed listener, it writes the sender index and the server ID to `router_index_node`. The map is an LRU hash with 4096 entries, so an idle index leaves it in time. A peer whose index is gone sends a new handshake, and rule 1 finds its group. The program keeps the index in the byte order of the packet, so Go never reads this map.
+
+### Wire port
+
+A group on the router can have its own listen too. A group with no own listen sends the port of the router in the listen port field of its REGISTER frames. This is the wire port of the group. The server names a group of a client by the wire port, so two groups of one client with one wire port cannot use the same server address. The configuration rejects this case.
+
+### Rules of the configuration
+
+- A client has at most 8 groups. The server ID of a group is its index in `client.servers`.
+- A group name has 1 to 31 characters from `a-z`, `0-9`, and `-`, and it starts with a letter or a digit. Names are unique.
+- A group needs a `listen`, a router entry, or both.
+- The own listen addresses of the groups are unique, and none overlaps the router listen. The same port on any address and on one address overlap.
+- Each router entry names an existing group, a group has at most one entry, and each entry has a key. No two entries have one key.
+- A key has the form `h1:` and the base64 of 32 bytes. A raw WireGuard key is an error.
+- A client has one router.
+- An entry has one of `server` and `bridge`. See [Router bridge](#router-bridge) for the rules of a `bridge` entry.
+
+### Router bridge
+
+A router bridge is a router entry with a `bridge` target in place of a `server`. It sends its peers straight to a WireGuard endpoint with NAT. It uses no MUP paths, no registration, and no MUP server. The wire format and the server role do not change, because the packets never reach a MUP server. The name router bridge keeps it apart from the MUP bridge role.
+
+A router bridge takes a node ID, like a group. The servers take the first IDs by their index in `client.servers`. The router bridges take the next IDs, in the order of the router entries. The servers and the router bridges together are at most 8. The router listener mask holds the node ID, and `router_keys` holds the key of the entry. So the router picks a router bridge with the same rules as a group.
+
+The constant `MUP_ROUTER_BRIDGE_PORT_BASE` is 61440. A peer with the token T uses the source port 61440 + T toward the target. Tokens run from 1 to 4095, so the ports run from 61441 to 65535, above the default Linux ephemeral range.
+
+The program `mup_client_ingress` handles a router bridge in two places. The function `mup_router_bridge_in` runs before the listener lookup, and `mup_router_bridge_forward` runs after the router picks the node.
+
+Forward, from the peer to the target:
+
+1. The router picks the node N. A node has a group or a router bridge, never both. If N has no group, the program calls `mup_router_bridge_forward`. A packet of a node with no valid bridge counts reason 15 `NO_PATH` and is dropped.
+2. The program takes the token of the peer endpoint, or creates it as for a group. The endpoint record keeps N.
+3. It completes the UDP checksum. On loopback, a partial checksum goes through the pseudo header rewrite.
+4. It rewrites the packet to `source_ip` and the port 61440 + token, toward `target_ip` and `target_port`. The IP and UDP checksums stay correct.
+5. It sends the packet out of the interface `ifindex` with the redirect helper of the program.
+6. It writes no token into the payload. The WireGuard bytes do not change.
+
+Loop guard. A forwarded packet to a local target comes back into the client ingress on loopback. Its destination can match the router listener. `mup_router_bridge_in` checks it first, before the listener lookup. If the destination is in `router_bridge_by_target`, the source port is above 61440, and the source IP is the `source_ip` of that bridge, the program returns `MUP_TCX_NEXT`. The packet goes on to the kernel and the target.
+
+Reply, from the target to the peer. `mup_router_bridge_in` takes a UDP packet as a reply when all of these are true:
+
+- Its source IP and port are in `router_bridge_by_target`.
+- Its destination IP is the `source_ip` of that bridge.
+- Its destination port is above 61440.
+
+For a reply, the program does these steps:
+
+1. It computes the token, which is the destination port minus 61440, and reads `client_endpoint_by_token`.
+2. If the record is missing, or its node is not the node of the bridge, it drops the packet and counts reason 14 `ROUTE_MISS`.
+3. It updates `last_seen_ns` of both endpoint records.
+4. It calls `mup_router_learn`. A handshake response (type 2) from the target teaches the receiver index to the router, as in [Index learning](#index-learning).
+5. It rewrites the packet to the router listen address and port, toward the source IP and port of the peer. A partial checksum from a local target uses the pseudo header rewrite.
+6. It sends the packet out of the interface of the endpoint record.
+
+A packet that matches none of these conditions follows the normal path.
+
+Rules of the configuration:
+
+- The target is an IPv4 `IP:PORT`. The address is not 0.0.0.0, and the port is not 0.
+- Two router bridges cannot have the same target.
+- A router bridge needs a key, and no two entries have one key.
+- A client still needs at least one server.
+- For a loopback target, the source address is 127.0.0.1 and the interface is loopback. For any other target, Go reads both from the route to it.
 
 ## Path selection
 
@@ -311,7 +413,7 @@ The balancer hash is `h = token * 0x9e3779b1 ^ mask * 0x85ebca6b`, then `h ^= h 
 
 Without egress paths, the server does not select paths. It replies on the path of the latest ingress packet of each route. After a failover, the first ingress packet on the new path moves the egress traffic too. In repeater mode, the first copy to arrive sets the return path. A route that arrived on an ingress path with `via` is the exception, because that path carries no replies. Without egress paths for its group, the server drops the reply and counts reason 15.
 
-The server keeps the egress paths of each group apart, by the client key and the listen port. For a group with egress paths, the server picks the egress path of each reply from the healthy egress paths of the listen port of its route. The egress mode uses the rules of the client:
+The server keeps the egress paths of each group apart, by the client key and the wire port. For a group with egress paths, the server picks the egress path of each reply from the healthy egress paths of the wire port of its route. The egress mode uses the rules of the client:
 
 - Failover: The server uses the healthy egress path with the lowest ID that has room. A full path spills its replies to the next egress path in ID order.
 - Balancer: The server hashes the token and the mask with the formula above. If that path has no room, the server takes the other paths of the data set in the failover order. It uses the first one with room.
@@ -330,9 +432,9 @@ With failover and `prefer: latency`, the data set is the usable set, and the cho
 
 ### Registration
 
-The client registers each path on its own. It sends a REGISTER frame from `-s` to the server address of the path. A UDP path sends the frame in a UDP datagram to the server port. An ICMP path sends the frame as the payload of an Echo Request, with the port as identifier. The frame holds the listen port of the group and the return IP of the path. The TCX programs pass these frames to the kernel, and the Go control plane answers them.
+The client registers each path on its own. It sends a REGISTER frame from `-s` to the server address of the path. A UDP path sends the frame in a UDP datagram to the server port. An ICMP path sends the frame as the payload of an Echo Request, with the port as identifier. The frame holds the wire port of the group and the return IP of the path. The TCX programs pass these frames to the kernel, and the Go control plane answers them.
 
-A UDP path sends its REGISTER frames from the listen port of its group. For a path without a source range, the frames then have the same addresses and ports as the data of the path. So the control frames and the data share one UDP flow. A filter that blocks the data flow also blocks the REGISTER frames, and the path becomes unhealthy. A path with a source range sends its data from other ports, so its frames do not share the flow of the data. The UDP paths of one group share one control socket, which the client binds to `-s` and the listen port. If a path names an interface, its frames leave on that interface, and the client accepts an ACK only from that interface. An ICMP path has its own raw socket, and its control frames and data share the Echo identifier unless the path has a source range.
+A UDP path sends its REGISTER frames from the wire port of its group. For a path without a source range, the frames then have the same addresses and ports as the data of the path. So the control frames and the data share one UDP flow. A filter that blocks the data flow also blocks the REGISTER frames, and the path becomes unhealthy. A path with a source range sends its data from other ports, so its frames do not share the flow of the data. The UDP paths of one group share one control socket, which the client binds to `-s` and the wire port. If a path names an interface, its frames leave on that interface, and the client accepts an ACK only from that interface. An ICMP path has its own raw socket, and its control frames and data share the Echo identifier unless the path has a source range.
 
 For each REGISTER, the server makes sure that all of these conditions are true:
 
@@ -390,7 +492,7 @@ The control frame is 48 bytes long, and all integers are big-endian.
 | 8 | 2 | length | 48. |
 | 10 | 2 | status | 0 is OK. 7 is NO_REFLECTOR: the return pool of the path has no healthy reflector. Values 1 to 6 name errors, but the server does not send them. |
 | 12 | 2 | path ID | 0 to 7, the slot of the path in the client. |
-| 14 | 2 | listen port | The listen port of the group of the path. |
+| 14 | 2 | listen port | The wire port of the group of the path. |
 | 16 | 2 | server port | The server port. |
 | 18 | 1 | egress mode | In a EGRESS_REGISTER, the egress mode: 0 is failover, 1 is balancer, and 2 is repeater. Zero otherwise. |
 | 19 | 1 | pool prefix | The prefix length of the return pool, 1 to 31, with flag bit 1. Zero otherwise. |
@@ -615,7 +717,12 @@ Pinned BPF maps hold all dataplane state. Go writes the configuration and the re
 | Map | Type | Capacity | Key and value | Writer |
 | --- | --- | ---: | --- | --- |
 | `client_config` | array | 1 | Nonce, `-s`, and generation. | Go |
-| `path_groups` | hash | 8 | Listen port to mode, path mask, egress path mask, and flags. Flag bit 0 turns on the duplicate filter of the egress repeater mode. The return IP field is not used. | Go |
+| `path_groups` | hash | 8 | Server ID, 0 to 7, to mode, path mask, egress path mask, and flags. Flag bit 0 turns on the duplicate filter of the egress repeater mode. The return IP field is not used. | Go |
+| `client_listeners` | hash | 16 | Local IPv4 address, or 0 for any address, and port to the server ID mask of the listener (`node_mask`) and a flag that marks a routed listener. | Go |
+| `router_keys` | array | 8 | Server ID to the BLAKE2s chaining state after the key block of its router key, and a valid flag. | Go |
+| `router_index_node` | LRU hash | 4096 | WireGuard index to server ID. | Program |
+| `router_bridges` | array | 8 | Node ID to the target IP and port, the source IP, the interface, and a valid flag of a [router bridge](#router-bridge). | Go |
+| `router_bridge_by_target` | hash | 8 | Target IP and port of a router bridge to its node ID. | Go |
 | `path_config` | array | 8 | Destination, source, interface, port, transport, and priority of each path. | Go |
 | `path_returns` | array | 8 | Return IP and flags of each path. | Go |
 | `client_path_src` | array | 8 | The first and last value of the source range of each path slot. A first of 0 means none. | Go |
@@ -625,27 +732,27 @@ Pinned BPF maps hold all dataplane state. Go writes the configuration and the re
 | `client_path_counters` | per-CPU array | 16 | Data packet and byte counts of each ingress path slot, and of each egress path. | Program |
 | `server_path_counters` | per-CPU hash | 8192 | Client key, path ID, and direction to the data packet and byte counts of the path. | Both |
 | `client_duplicate_cache` | LRU hash | 16384 | Token and first 24 WireGuard bytes to the time seen, for the egress repeater mode. | Program |
-| `client_peer_by_endpoint` | hash | 4096 | Peer endpoint to token and last-seen time. | Program |
-| `client_endpoint_by_token` | hash | 4096 | Token to peer endpoint, interface, and last-seen time. | Program |
+| `client_peer_by_endpoint` | hash | 4096 | Peer endpoint to token, server ID, and last-seen time. | Program |
+| `client_endpoint_by_token` | hash | 4096 | Token to peer endpoint, server ID, interface, and last-seen time. | Program |
 | `free_peer_tokens` | queue | 4095 | Unused tokens. | Both |
 | `client_routes_by_source` | hash | 4096 | Peer source IP to the number of its routes. | Both |
 | `server_config` | array | 1 | Target, source IP, interface, and the first server port. | Go |
 | `server_ports` | array | 1 | The first and the last server port. Without this entry, the server accepts only the port in `server_config`. | Go |
-| `registration_by_key` | hash | 4096 | Client key to lease end and listen port, with the return IP and flags of the latest REGISTER. The programs do not read the return IP. | Go |
+| `registration_by_key` | hash | 4096 | Client key to lease end and wire port, with the return IP and flags of the latest REGISTER. The programs do not read the return IP. | Go |
 | `registered_paths` | hash | 32768 | Source IP, local IP, port, transport, and path tag to client key, return IP, flags, source range, and server port. | Go |
 | `server_route_by_key` | hash | 41000 | Client key and token to target port, return path, and the source range of the return path. | Program |
 | `server_route_by_port` | hash | 41000 | Target port to route key, return path, and the source range of the return path. | Program |
 | `free_target_ports` | queue | 41000 | Unused target ports. | Both |
 | `duplicate_cache` | LRU hash | 16384 | Route key and first 24 WireGuard bytes to the time seen. | Program |
-| `server_down_groups` | hash | 4096 | Client key to listen port, egress mode, and the masks of its egress paths. | Go |
+| `server_down_groups` | hash | 4096 | Client key to wire port, egress mode, and the masks of its egress paths. | Go |
 | `server_down_paths` | hash | 32768 | Client key and egress path ID to the egress path, its interface, its source range, and its healthy pool members. An egress bridge also has flag bit 4 and the source address of its wrapper. | Go |
 | `bridge_config` | array | 8 | The entries of a bridge: the server, and the first and last port of each. An entry with a zero server is unused. | Go |
 | `bridge_addresses` | hash | 64 | The IPv4 addresses of the bridge host. Go writes them again every 10 seconds. | Go |
 | `bridge_allow` | LPM trie | 512 | The senders of wrapped replies, for each entry. The key starts with the entry index, then the sender address. | Go |
 | `bridge_counters` | per-CPU array | 4 | The packets and bytes that a bridge sent ingress and egress. | Program |
-| `stats` | per-CPU array | 26 | Drop counters, one for each reason. | Program |
+| `stats` | per-CPU array | 29 | Drop counters, one for each reason. | Program |
 | `events` | ring buffer | 256 KiB | Events for reasons 11, 12, and 13. | Program |
-| `event_limits` | array | 26 | Rate limit of the events for each reason. | Program |
+| `event_limits` | array | 29 | Rate limit of the events for each reason. | Program |
 
 Each route has a forward entry and a reverse entry that point at each other. The program writes the forward entry first. If the reverse entry fails, the program deletes the forward entry and returns the token or port to its queue. The last-seen times in the maps use the monotonic clock of the kernel.
 
@@ -730,6 +837,8 @@ A program returns `TCX_NEXT` for traffic that it does not own. This traffic incl
 | 24 | `BRIDGE_PACKET` | A bridge got a wrapped reply with a bad version, a bad inner protocol, or no MUP packet inside. If a wrap or an unwrap fails half way, a server also counts it. |
 | 25 | `BRIDGE_SIZE` | A reply for an egress bridge does not fit the MTU of the interface to the bridge after the wrap. |
 | 26 | `RATE_LIMIT` | No path of the group has room under its bandwidth limit, so the packet is dropped. |
+| 27 | `ROUTER_NO_MATCH` | A handshake initiation on the router listener has a mac1 that matches the router key of no group. |
+| 28 | `ROUTER_UNKNOWN` | A packet on the router listener from an unknown endpoint is not a handshake initiation, and its receiver index names no group. |
 
 ## Attachment and restarts
 
@@ -766,7 +875,7 @@ The daemon does not log counters. The control socket reports them on demand, and
 | Drops | Both | The `stats` map, summed over all CPUs. |
 | Paths | Client | The healthy mask and the generation in `path_state`. |
 | Egress paths | Client | The time of the latest probe of each egress path, and the reply times in `client_down_paths`. |
-| Peers | Client | The entries in `client_peer_by_endpoint`. The local port of an entry gives its group. |
+| Peers | Client | The entries in `client_peer_by_endpoint`. The server ID of an entry gives its group. |
 | Tokens | Client | The used tokens and the quota of 4095. The used tokens are the routes and the tokens in quarantine. |
 | Clients | Server | The entries in `registration_by_key` and `registered_paths`, and the egress paths with their health. |
 | Peers | Server | The entries in `server_route_by_key`. |
@@ -785,15 +894,15 @@ The API is JSON over HTTP/1.1. The file `api/api.go` defines the request and res
 | --- | --- | --- | --- |
 | `GET` | `/v1/status` | All | The overview and the drop counters. A bridge also shows its packet and byte counters. |
 | `GET` | `/v1/paths` | Client | The paths with their health. |
-| `POST` | `/v1/paths` | Client | Adds a path. The body is `{"path": "SERVER[%IFACE]:PORT/udp", "listen_port": 51820}`. With `"egress": true`, it adds an egress path. With `"bridge": true`, the path goes through the bridge that it names. |
+| `POST` | `/v1/paths` | Client | Adds a path. The body is `{"path": "SERVER[%IFACE]:PORT/udp", "server": "alpha"}`. With `"egress": true`, it adds an egress path. With `"bridge": true`, the path goes through the bridge that it names. |
 | `DELETE` | `/v1/paths/{id}` | Client | Removes a path. With `?direction=egress`, it removes an egress path. |
-| `PUT` | `/v1/mode` | Client | Changes the mode of a group. The body is `{"mode": "repeater", "listen_port": 51820}`. With `"egress": true`, it changes the egress mode. |
+| `PUT` | `/v1/mode` | Client | Changes the mode of a group. The body is `{"mode": "repeater", "server": "alpha"}`. With `"egress": true`, it changes the egress mode. |
 | `GET` | `/v1/peers` | Both | The peers of a client, or the peer routes of a server. |
 | `GET` | `/v1/clients` | Server | The registered clients with their paths. |
 | `GET` | `/v1/reflectors` | Server | The members of the return pools and their health. |
 | `DELETE` | `/v1/drops` | All | Sets every drop counter to zero, on every CPU. |
 
-The `listen_port` field selects a group. A client with one group does not need it. The status response of a client lists its groups.
+The `server` field selects a group by its name. A client with one group does not need it. The status response of a client lists its groups. Each group has these fields: `server` is the name, `listen` is its own listen address and is empty without one, `router` is true for a group on the router, and `wire_port` is the port that the group sends in its frames. A path has the field `server_name`, and a peer has the field `server`. The old `listen_port` field of a client group is gone, and there is no alias.
 
 A failed request returns a JSON object with an `error` field. The status is 400 for an invalid request and 404 for an unknown path ID or group. It is 409 for a request that the role or the current state does not allow, and 500 for a failure in the dataplane.
 
@@ -841,14 +950,14 @@ A bridge keeps the source of each ingress packet, and it sends only MUP packets 
 
 - MUP supports IPv4 only. It forwards no IPv4 options and no fragments.
 - The largest WireGuard message is the path MTU minus 28 bytes, which is 1472 bytes at MTU 1500. WireGuard needs no MTU change.
-- A client has up to 8 paths and 8 egress paths in all groups. The bridges of a direction count as its paths.
+- A client has up to 8 groups, 8 paths, and 8 egress paths. The paths are shared by all groups. The bridges of a direction count as its paths.
 - The bridge wrapper adds 20 bytes. On an egress bridge, the largest WireGuard message is the path MTU minus 48 bytes.
 - An egress path has one server port, and it does not move to another port.
 - A client serves up to 4095 peers in all groups. A server holds up to 41000 routes and 4096 registrations.
 - One peer source IP has up to 1024 routes on a client. The count can be too low for one second after a new route.
 - Each active client of a server needs its own advertised IP.
 - A server port range has up to 4096 ports. The server opens one UDP control socket for each port.
-- A client binds one UDP control socket to `-s` and the listen port of each group with a UDP path. If another program holds that port, the client does not start.
+- A client binds one UDP control socket to `-s` and the wire port of each group with a UDP path. Groups with one wire port share the socket. If another program holds that port, the client does not start.
 - On an ICMP path with a return IP, the server reaches the reflector only through the interface that faces the client.
 - On a path without a source range, the control frames travel in the data flow. So a filter that blocks a flow because of its control frames also blocks the data of that path.
 - A path with a source range needs a server of v0.5.1 or later, except a UDP ingress path. A client behind NAT cannot use a source range.

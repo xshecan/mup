@@ -242,9 +242,9 @@ func newReflectFixture(t *testing.T) splitFixture {
 	if err != nil {
 		t.Fatalf("buildPlan: %v", err)
 	}
-	fake := &fakeClientDataplane{paths: map[int]dataplane.PathSettings{}, groups: map[uint16]dataplane.GroupSettings{}}
+	fake := &fakeClientDataplane{paths: map[int]dataplane.PathSettings{}, groups: map[uint8]dataplane.GroupSettings{}}
 	controls := &fakeControls{registrations: map[int]pathRegistration{}}
-	controller := newClientController(client, *plan.client, fake, fakeResolver{catchAll: 2}, controls, time.Unix(100, 0), discardLogger)
+	controller := newClientController(client, nil, *plan.client, fake, fakeResolver{catchAll: 2}, controls, time.Unix(100, 0), discardLogger)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	if err := controller.start(ctx); err != nil {
@@ -301,7 +301,7 @@ func TestAMeasureOfAReflectPathGoesThroughEachMember(t *testing.T) {
 		t.Fatalf("Members = %#v, %v, want the 4 candidates", list, err)
 	}
 	for _, member := range list.Members {
-		if member.Direction != directionIngress || member.PathID != 0 || member.ListenPort != 51820 {
+		if member.Direction != directionIngress || member.PathID != 0 || member.Server != "alpha" {
 			t.Fatalf("member = %#v", member)
 		}
 		if member.Address == answered.String() {

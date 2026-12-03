@@ -16,11 +16,11 @@ func mustParsePath(t *testing.T, raw string) Path {
 
 func TestParsePathBridgeReflectPool(t *testing.T) {
 	t.Parallel()
-	path := mustParsePath(t, "160.119.74.33:9000/icmp via 5.6.7.0/28 per-packet bridge 203.0.113.9")
-	if path.Server != netip.MustParseAddr("160.119.74.33") {
+	path := mustParsePath(t, "198.18.3.33:9000/icmp via 198.18.16.0/28 per-packet bridge 203.0.113.9")
+	if path.Server != netip.MustParseAddr("198.18.3.33") {
 		t.Fatalf("server = %s", path.Server)
 	}
-	if !path.IsPool() || path.ReturnIP != netip.MustParseAddr("5.6.7.0") || path.ReturnPrefix != 28 {
+	if !path.IsPool() || path.ReturnIP != netip.MustParseAddr("198.18.16.0") || path.ReturnPrefix != 28 {
 		t.Fatalf("pool = %s/%d", path.ReturnIP, path.ReturnPrefix)
 	}
 	if path.Balance != BalancePerPacket {
@@ -32,14 +32,14 @@ func TestParsePathBridgeReflectPool(t *testing.T) {
 	if !path.BridgeReflect() {
 		t.Fatal("BridgeReflect = false")
 	}
-	if got := path.String(); got != "160.119.74.33:9000/icmp via 5.6.7.0/28 per-packet bridge 203.0.113.9" {
+	if got := path.String(); got != "198.18.3.33:9000/icmp via 198.18.16.0/28 per-packet bridge 203.0.113.9" {
 		t.Fatalf("String = %q", got)
 	}
 }
 
 func TestParsePathBridgeReflectSingleVia(t *testing.T) {
 	t.Parallel()
-	path := mustParsePath(t, "160.119.74.33:9000/icmp via 198.51.100.7 bridge 203.0.113.9")
+	path := mustParsePath(t, "198.18.3.33:9000/icmp via 198.51.100.7 bridge 203.0.113.9")
 	if path.IsPool() || path.ReturnIP != netip.MustParseAddr("198.51.100.7") {
 		t.Fatalf("return = %s pool = %v", path.ReturnIP, path.IsPool())
 	}
@@ -50,14 +50,14 @@ func TestParsePathBridgeReflectSingleVia(t *testing.T) {
 
 func TestParsePathBridgeRejectsBadAddress(t *testing.T) {
 	t.Parallel()
-	if _, err := ParsePath("160.119.74.33:9000/icmp via 5.6.7.8/28 bridge nope"); err == nil {
+	if _, err := ParsePath("198.18.3.33:9000/icmp via 198.18.16.8/28 bridge nope"); err == nil {
 		t.Fatal("ParsePath accepted a bad bridge address")
 	}
 }
 
 func TestParsePathPlainRouteHasNoProxyBridge(t *testing.T) {
 	t.Parallel()
-	path := mustParsePath(t, "160.119.74.33:9000/icmp via 5.6.7.8/28 per-packet")
+	path := mustParsePath(t, "198.18.3.33:9000/icmp via 198.18.16.8/28 per-packet")
 	if path.ProxyBridge.IsValid() || path.BridgeReflect() {
 		t.Fatalf("plain route has a proxy bridge: %s", path.ProxyBridge)
 	}
@@ -66,8 +66,8 @@ func TestParsePathPlainRouteHasNoProxyBridge(t *testing.T) {
 func TestBridgeReflectNeedsSplit(t *testing.T) {
 	t.Parallel()
 	group := Group{
-		ListenPort: 51820,
-		Paths:      []Path{mustParsePath(t, "160.119.74.33:9000/icmp via 5.6.7.8/28 bridge 203.0.113.9")},
+		Name: "n51820", Listen: Listen{Port: 51820},
+		Paths: []Path{mustParsePath(t, "198.18.3.33:9000/icmp via 198.18.16.8/28 bridge 203.0.113.9")},
 	}
 	if err := group.validate(); err == nil {
 		t.Fatal("a bridge reflect without egress paths was accepted")
@@ -78,9 +78,9 @@ func TestBridgeReflectNeedsVia(t *testing.T) {
 	t.Parallel()
 	// A bridge suffix with no via is an emit with nothing to reflect.
 	group := Group{
-		ListenPort:  51820,
-		Paths:       []Path{mustParsePath(t, "160.119.74.33:9000/icmp bridge 203.0.113.9")},
-		EgressPaths: []Path{mustParsePath(t, "160.119.74.33:9200/icmp")},
+		Name: "n51820", Listen: Listen{Port: 51820},
+		Paths:       []Path{mustParsePath(t, "198.18.3.33:9000/icmp bridge 203.0.113.9")},
+		EgressPaths: []Path{mustParsePath(t, "198.18.3.33:9200/icmp")},
 	}
 	if err := group.validate(); err == nil {
 		t.Fatal("a bridge reflect without a via was accepted")
@@ -90,9 +90,9 @@ func TestBridgeReflectNeedsVia(t *testing.T) {
 func TestBridgeReflectInSplitGroup(t *testing.T) {
 	t.Parallel()
 	group := Group{
-		ListenPort:  51820,
-		Paths:       []Path{mustParsePath(t, "160.119.74.33:9000/icmp via 5.6.7.8/28 bridge 203.0.113.9")},
-		EgressPaths: []Path{mustParsePath(t, "160.119.74.33:9200/icmp")},
+		Name: "n51820", Listen: Listen{Port: 51820},
+		Paths:       []Path{mustParsePath(t, "198.18.3.33:9000/icmp via 198.18.16.8/28 bridge 203.0.113.9")},
+		EgressPaths: []Path{mustParsePath(t, "198.18.3.33:9200/icmp")},
 	}
 	if err := group.validate(); err != nil {
 		t.Fatalf("split group with a bridge reflect: %v", err)
@@ -101,7 +101,7 @@ func TestBridgeReflectInSplitGroup(t *testing.T) {
 
 func TestBridgeReflectRejectedOnEgressPath(t *testing.T) {
 	t.Parallel()
-	path := mustParsePath(t, "160.119.74.33:9200/icmp via 5.6.7.8/28 bridge 203.0.113.9")
+	path := mustParsePath(t, "198.18.3.33:9200/icmp via 198.18.16.8/28 bridge 203.0.113.9")
 	if err := path.ValidateEgress(); err == nil {
 		t.Fatal("an egress route with a bridge reflect was accepted")
 	}

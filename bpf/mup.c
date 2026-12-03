@@ -15,13 +15,73 @@ struct {
 	__type(value, struct client_config_v1);
 } client_config SEC(".maps");
 
+/* path_groups holds the group of each client node, by node ID. */
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 8);
+	__uint(max_entries, MUP_MAX_NODES);
 	MUP_PINNED;
-	__type(key, __be16);
+	__type(key, __u32);
 	__type(value, struct path_group_v1);
 } path_groups SEC(".maps");
+
+/*
+ * client_listeners holds the listen addresses of the client and their nodes.
+ * A peer packet takes the entry of its destination address and port, or else
+ * the entry of address 0 and the port.
+ */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16);
+	MUP_PINNED;
+	__type(key, struct client_listener_key_v1);
+	__type(value, struct client_listener_v1);
+} client_listeners SEC(".maps");
+
+/* router_keys holds the router key of each node, by node ID. */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, MUP_MAX_NODES);
+	MUP_PINNED;
+	__type(key, __u32);
+	__type(value, struct router_key_v1);
+} router_keys SEC(".maps");
+
+/*
+ * router_index_node maps the sender index of a handshake response that a node
+ * sent to a peer on a routed listener to the node ID. The later transport
+ * packets of the peer carry that index as their receiver index, so a peer
+ * that moves to a new endpoint still reaches its node. An idle index leaves
+ * it in time.
+ */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 4096);
+	MUP_PINNED;
+	__type(key, __u32);
+	__type(value, __u32);
+} router_index_node SEC(".maps");
+
+/* router_bridges holds the router bridge of each node, by node ID. */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, MUP_MAX_NODES);
+	MUP_PINNED;
+	__type(key, __u32);
+	__type(value, struct router_bridge_v1);
+} router_bridges SEC(".maps");
+
+/*
+ * router_bridge_by_target maps the target of each router bridge to its node
+ * ID, so a reply of the target finds its bridge. Go keeps it in step with
+ * router_bridges.
+ */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, MUP_MAX_NODES);
+	MUP_PINNED;
+	__type(key, struct router_bridge_key_v1);
+	__type(value, __u32);
+} router_bridge_by_target SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
@@ -596,9 +656,302 @@ static __always_inline __u32 mup_packet_length(const struct mup_packet *packet)
 	return mup_read_be16((const __u8 *)&packet->ipv4->total_length);
 }
 
+/*
+ * The router of a routed listener finds the node of a handshake initiation
+ * from its mac1: a keyed BLAKE2s-128 of the initiation bytes 0 to 115, with
+ * the mac1 key of the WireGuard server of the node. The mac1 field is at
+ * bytes 116 to 131 of the 148-byte initiation.
+ */
+#define MUP_WG_PAYLOAD_OFFSET \
+	(sizeof(struct ethhdr) + sizeof(struct mup_iphdr) + sizeof(struct mup_udphdr))
+#define MUP_WG_MAC1_OFFSET 116
+#define MUP_WG_MAC1_LEN 16
+
+/*
+ * router_scratch holds the BLAKE2s work of the router, so it takes no stack:
+ * the chaining value h, the working state v and the message block m of a
+ * compression, the initiation bytes 0 to 115 as words with zero padding to
+ * two blocks, and the mac1 field. It holds no state, so it is not pinned.
+ */
+struct router_scratch {
+	__u32 h[8];
+	__u32 v[16];
+	__u32 m[16];
+	__u32 words[32];
+	__u32 mac[4];
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct router_scratch);
+} router_scratch SEC(".maps");
+
+/* BLAKE2s reads its message and writes its output as little-endian words. */
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define MUP_LE32(x) __builtin_bswap32(x)
+#else
+#define MUP_LE32(x) (x)
+#endif
+
+#define MUP_BLAKE2S_IV0 0x6a09e667U
+#define MUP_BLAKE2S_IV1 0xbb67ae85U
+#define MUP_BLAKE2S_IV2 0x3c6ef372U
+#define MUP_BLAKE2S_IV3 0xa54ff53aU
+#define MUP_BLAKE2S_IV4 0x510e527fU
+#define MUP_BLAKE2S_IV5 0x9b05688cU
+#define MUP_BLAKE2S_IV6 0x1f83d9abU
+#define MUP_BLAKE2S_IV7 0x5be0cd19U
+
+#define MUP_ROTR32(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+
+/* The G function of BLAKE2s on the state v with the message words x and y. */
+#define MUP_G(a, b, c, d, x, y)                                \
+	do {                                                   \
+		v[a] = v[a] + v[b] + m[x];                     \
+		v[d] = MUP_ROTR32(v[d] ^ v[a], 16);            \
+		v[c] = v[c] + v[d];                            \
+		v[b] = MUP_ROTR32(v[b] ^ v[c], 12);            \
+		v[a] = v[a] + v[b] + m[y];                     \
+		v[d] = MUP_ROTR32(v[d] ^ v[a], 8);             \
+		v[c] = v[c] + v[d];                            \
+		v[b] = MUP_ROTR32(v[b] ^ v[c], 7);             \
+	} while (0)
+
+/* One round: the arguments are the message schedule (sigma) of the round. */
+#define MUP_ROUND(s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, \
+		  s14, s15)                                                    \
+	do {                                                                   \
+		MUP_G(0, 4, 8, 12, s0, s1);                                    \
+		MUP_G(1, 5, 9, 13, s2, s3);                                    \
+		MUP_G(2, 6, 10, 14, s4, s5);                                   \
+		MUP_G(3, 7, 11, 15, s6, s7);                                   \
+		MUP_G(0, 5, 10, 15, s8, s9);                                   \
+		MUP_G(1, 6, 11, 12, s10, s11);                                 \
+		MUP_G(2, 7, 8, 13, s12, s13);                                  \
+		MUP_G(3, 4, 9, 14, s14, s15);                                  \
+	} while (0)
+
+/*
+ * mup_blake2s_compress runs the BLAKE2s compression of the block in s->m on
+ * the chaining value s->h. counter is the number of bytes up to the end of the
+ * block, and final marks the last block.
+ */
+static __always_inline void mup_blake2s_compress(struct router_scratch *s,
+						 __u32 counter, __u32 final)
+{
+	/*
+	 * Each step of a round reads and writes the state in the scratch map.
+	 * Without volatile the compiler keeps the 16 words in registers and
+	 * spills them to the stack, which the client program cannot spare.
+	 */
+	volatile __u32 *v = s->v;
+	const volatile __u32 *m = s->m;
+
+#pragma clang loop unroll(full)
+	for (int index = 0; index < 8; index++)
+		v[index] = s->h[index];
+	v[8] = MUP_BLAKE2S_IV0;
+	v[9] = MUP_BLAKE2S_IV1;
+	v[10] = MUP_BLAKE2S_IV2;
+	v[11] = MUP_BLAKE2S_IV3;
+	v[12] = MUP_BLAKE2S_IV4 ^ counter;
+	v[13] = MUP_BLAKE2S_IV5;
+	v[14] = final ? ~MUP_BLAKE2S_IV6 : MUP_BLAKE2S_IV6;
+	v[15] = MUP_BLAKE2S_IV7;
+	MUP_ROUND(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+	MUP_ROUND(14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3);
+	MUP_ROUND(11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4);
+	MUP_ROUND(7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8);
+	MUP_ROUND(9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13);
+	MUP_ROUND(2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9);
+	MUP_ROUND(12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11);
+	MUP_ROUND(13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10);
+	MUP_ROUND(6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5);
+	MUP_ROUND(10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0);
+#pragma clang loop unroll(full)
+	for (int index = 0; index < 8; index++)
+		s->h[index] ^= v[index] ^ v[index + 8];
+}
+
+/*
+ * mup_router_match returns the first node in node_mask whose router key
+ * gives the mac1 of the handshake initiation in the UDP packet skb, or -1.
+ * The router key holds the chaining value after the key block, so each
+ * candidate takes two compressions: bytes 0 to 63 up to byte 128 of the
+ * keyed hash, then bytes 64 to 115 with zero padding up to byte 180, the
+ * last block. The first 16 bytes of the output are the mac1. All running
+ * values live in router_scratch, and the verifier checks this global
+ * function once.
+ */
+__attribute__((noinline)) int mup_router_match(struct __sk_buff *skb,
+					       __u32 node_mask)
+{
+	struct router_scratch *s;
+	struct router_key_v1 *key;
+	__u32 scratch_key = 0;
+
+	s = bpf_map_lookup_elem(&router_scratch, &scratch_key);
+	if (!s)
+		return -1;
+	if (bpf_skb_load_bytes(skb, MUP_WG_PAYLOAD_OFFSET, s->words,
+			       MUP_WG_MAC1_OFFSET) ||
+	    bpf_skb_load_bytes(skb, MUP_WG_PAYLOAD_OFFSET + MUP_WG_MAC1_OFFSET,
+			       s->mac, MUP_WG_MAC1_LEN))
+		return -1;
+	s->words[29] = 0;
+	s->words[30] = 0;
+	s->words[31] = 0;
+
+#pragma clang loop unroll(disable)
+	for (__u32 node = 0; node < MUP_MAX_NODES; node++) {
+		__u32 index = node;
+
+		if (!((node_mask >> node) & 1))
+			continue;
+		key = bpf_map_lookup_elem(&router_keys, &index);
+		if (!key || !key->valid)
+			continue;
+#pragma clang loop unroll(full)
+		for (int word = 0; word < 8; word++)
+			s->h[word] = key->h[word];
+#pragma clang loop unroll(disable)
+		for (__u32 block = 0; block < 2; block++) {
+			const __u32 *words = s->words + (block & 1) * 16;
+
+#pragma clang loop unroll(full)
+			for (int word = 0; word < 16; word++)
+				s->m[word] = MUP_LE32(words[word]);
+			mup_blake2s_compress(s, block ? 180 : 128, block);
+		}
+		if (s->h[0] == MUP_LE32(s->mac[0]) &&
+		    s->h[1] == MUP_LE32(s->mac[1]) &&
+		    s->h[2] == MUP_LE32(s->mac[2]) &&
+		    s->h[3] == MUP_LE32(s->mac[3]))
+			return node;
+	}
+	return -1;
+}
+
+/*
+ * mup_find_listener returns the listener of a local address and port: the
+ * entry of that address, or else the entry of any address.
+ */
+static __always_inline struct client_listener_v1 *
+mup_find_listener(__be32 local_ip, __u16 port)
+{
+	struct client_listener_key_v1 key = {};
+	struct client_listener_v1 *listener;
+
+	key.local_ip = local_ip;
+	key.port = port;
+	listener = bpf_map_lookup_elem(&client_listeners, &key);
+	if (listener)
+		return listener;
+	key.local_ip = 0;
+	return bpf_map_lookup_elem(&client_listeners, &key);
+}
+
+/* The node ID of a mask with one bit, as Go writes for a listener without routing. */
+static __always_inline __u32 mup_single_node(__u32 mask)
+{
+	return ((mask & 0xaa) != 0) | (((mask & 0xcc) != 0) << 1) |
+	       (((mask & 0xf0) != 0) << 2);
+}
+
+/*
+ * A WireGuard index as the program keeps it: the four bytes in packet
+ * order. The router writes and reads it the same way, so Go never decodes it.
+ */
+static __always_inline __u32 mup_wg_index(const __u8 *bytes)
+{
+	return (__u32)bytes[0] | ((__u32)bytes[1] << 8) |
+	       ((__u32)bytes[2] << 16) | ((__u32)bytes[3] << 24);
+}
+
+/*
+ * mup_route_peer returns the node of a peer packet on a routed listener with
+ * the nodes in node_mask, or a negative drop reason. A handshake initiation
+ * goes to the node whose router key matches its mac1. Another packet goes to
+ * the node of its endpoint record. A transport packet or a cookie reply from
+ * an unknown endpoint goes to the node of its receiver index.
+ */
+static __always_inline int mup_route_peer(struct __sk_buff *skb,
+					  const struct mup_packet *packet,
+					  const struct peer_endpoint_key_v1 *endpoint,
+					  __u32 node_mask)
+{
+	struct peer_token_value_v1 *existing;
+	__u32 *indexed;
+	__u32 index;
+	__u8 type;
+	int node;
+
+	if (!mup_payload_fits(packet, 8))
+		return -MUP_DROP_WG_LENGTH;
+	type = packet->payload[0];
+	if (type == 1) {
+		node = mup_router_match(skb, node_mask);
+		return node < 0 ? -MUP_DROP_ROUTER_NO_MATCH : (node & 7);
+	}
+	existing = bpf_map_lookup_elem(&client_peer_by_endpoint, endpoint);
+	if (existing && ((node_mask >> (existing->node & 7)) & 1))
+		return existing->node & 7;
+	if (type != 3 && type != 4)
+		return -MUP_DROP_ROUTER_UNKNOWN;
+	index = mup_wg_index(packet->payload + 4);
+	indexed = bpf_map_lookup_elem(&router_index_node, &index);
+	if (!indexed || !((node_mask >> (*indexed & 7)) & 1))
+		return -MUP_DROP_ROUTER_UNKNOWN;
+	return *indexed & 7;
+}
+
+/*
+ * mup_router_learn records the sender index of a handshake response that a
+ * node sends to a peer on a routed listener, so the transport packets of the
+ * peer find the node by their receiver index after the peer moves.
+ */
+static __always_inline void mup_router_learn(const struct mup_packet *packet,
+					     const struct peer_endpoint_value_v1 *reverse)
+{
+	struct client_listener_v1 *listener;
+	__u32 index;
+	__u32 node;
+
+	if (!mup_payload_fits(packet, 8) || packet->payload[0] != 2)
+		return;
+	listener = mup_find_listener(reverse->endpoint.local_ip,
+				     reverse->endpoint.listen_port);
+	if (!listener || !listener->routed)
+		return;
+	index = mup_wg_index(packet->payload + 4);
+	node = reverse->node & 7;
+	bpf_map_update_elem(&router_index_node, &index, &node, BPF_ANY);
+}
+
+/*
+ * mup_set_endpoint_node moves an endpoint record to node, in both of its
+ * entries, when the router found another node for the peer.
+ */
+static __always_inline void mup_set_endpoint_node(
+	struct peer_token_value_v1 *existing, __u32 node)
+{
+	struct peer_endpoint_value_v1 *reverse;
+	__u32 token = existing->peer_token;
+
+	if (existing->node == node)
+		return;
+	existing->node = node;
+	reverse = bpf_map_lookup_elem(&client_endpoint_by_token, &token);
+	if (reverse)
+		reverse->node = node;
+}
+
 static __always_inline int get_or_create_client_route(
 	const struct peer_endpoint_key_v1 *endpoint,
 	__u32 ifindex,
+	__u32 node,
 	__u32 *peer_token)
 {
 	struct peer_token_value_v1 *existing;
@@ -614,6 +967,7 @@ static __always_inline int get_or_create_client_route(
 	if (existing) {
 		existing->last_seen_ns = now;
 		*peer_token = existing->peer_token;
+		mup_set_endpoint_node(existing, node);
 		return MUP_DROP_NONE;
 	}
 
@@ -630,6 +984,7 @@ static __always_inline int get_or_create_client_route(
 	}
 
 	candidate.peer_token = allocated;
+	candidate.node = node;
 	candidate.last_seen_ns = now;
 	update_error = bpf_map_update_elem(&client_peer_by_endpoint, endpoint,
 					   &candidate, BPF_NOEXIST);
@@ -640,11 +995,13 @@ static __always_inline int get_or_create_client_route(
 			return MUP_DROP_MAP_INVARIANT;
 		existing->last_seen_ns = now;
 		*peer_token = existing->peer_token;
+		mup_set_endpoint_node(existing, node);
 		return MUP_DROP_NONE;
 	}
 
 	reverse.endpoint = *endpoint;
 	reverse.ifindex = ifindex;
+	reverse.node = node;
 	reverse.last_seen_ns = now;
 	update_error = bpf_map_update_elem(&client_endpoint_by_token, &allocated,
 					   &reverse, BPF_NOEXIST);
@@ -2137,6 +2494,156 @@ static __always_inline int check_and_record_duplicate(
 	return MUP_DROP_NONE;
 }
 
+/*
+ * mup_router_bridge_in returns MUP_ROUTER_BRIDGE_PASS for a packet that is
+ * not of a router bridge, so the program goes on with it.
+ */
+#define MUP_ROUTER_BRIDGE_PASS 0x7fff
+
+/* The router bridge of a node, or NULL for a node without one. */
+static __always_inline struct router_bridge_v1 *
+mup_router_bridge_of(__u32 node)
+{
+	struct router_bridge_v1 *bridge;
+	__u32 index = node & 7;
+
+	bridge = bpf_map_lookup_elem(&router_bridges, &index);
+	if (!bridge || !bridge->valid)
+		return 0;
+	return bridge;
+}
+
+/*
+ * mup_router_bridge_in handles the packets of the router bridges before the
+ * listener lookup of the client ingress. A packet from the source address
+ * and a bridge port of a bridge to its target is a forwarded packet to a
+ * local target that came back on loopback, and it goes to the next program
+ * (the loop guard). A packet from a target to the source address and a
+ * bridge port of its bridge is a reply. The reply goes back to the peer of
+ * the token of the port from the listen address of the peer. Any other
+ * packet passes. The function parses the packet again without a pull, so
+ * the packet pointers of the program stay valid, and the verifier checks it
+ * once.
+ */
+__attribute__((noinline)) int mup_router_bridge_in(struct __sk_buff *skb)
+{
+	struct mup_packet packet = {};
+	struct router_bridge_key_v1 key = {};
+	struct router_bridge_v1 *bridge;
+	struct peer_endpoint_value_v1 *reverse;
+	struct peer_token_value_v1 *forward;
+	__u32 *node;
+	__u32 token;
+	__u64 now;
+	int partial;
+	int result;
+
+	if (parse_ipv4_udp_linear(skb, &packet) != MUP_DROP_NONE)
+		return MUP_ROUTER_BRIDGE_PASS;
+	if (packet.source_port > MUP_ROUTER_BRIDGE_PORT_BASE) {
+		key.ip = packet.ipv4->destination;
+		key.port = packet.destination_port;
+		node = bpf_map_lookup_elem(&router_bridge_by_target, &key);
+		if (node) {
+			bridge = mup_router_bridge_of(*node);
+			if (bridge && bridge->source_ip == packet.ipv4->source)
+				return MUP_TCX_NEXT;
+		}
+	}
+	if (packet.destination_port <= MUP_ROUTER_BRIDGE_PORT_BASE)
+		return MUP_ROUTER_BRIDGE_PASS;
+	key.ip = packet.ipv4->source;
+	key.port = packet.source_port;
+	node = bpf_map_lookup_elem(&router_bridge_by_target, &key);
+	if (!node)
+		return MUP_ROUTER_BRIDGE_PASS;
+	bridge = mup_router_bridge_of(*node);
+	if (!bridge || bridge->source_ip != packet.ipv4->destination)
+		return MUP_ROUTER_BRIDGE_PASS;
+
+	token = packet.destination_port - MUP_ROUTER_BRIDGE_PORT_BASE;
+	reverse = bpf_map_lookup_elem(&client_endpoint_by_token, &token);
+	if (!reverse || (reverse->node & 7) != (*node & 7))
+		return count_and_drop(skb, MUP_DROP_ROUTE_MISS);
+	now = bpf_ktime_get_ns();
+	reverse->last_seen_ns = now;
+	forward = bpf_map_lookup_elem(&client_peer_by_endpoint,
+				      &reverse->endpoint);
+	if (!forward || forward->peer_token != token)
+		return count_and_drop(skb, MUP_DROP_MAP_INVARIANT);
+	forward->last_seen_ns = now;
+	mup_router_learn(&packet, reverse);
+	/* A target on this host answers from a local socket. */
+	partial = skb->ifindex == MUP_LOOPBACK_IFINDEX &&
+		  mup_udp_is_partial(&packet);
+	if (partial)
+		result = mup_rewrite_udp_pseudo(&packet,
+						reverse->endpoint.local_ip,
+						reverse->endpoint.source_ip,
+						reverse->endpoint.listen_port,
+						reverse->endpoint.source_port);
+	else
+		result = complete_udp_checksum(skb, &packet) ||
+			 mup_rewrite_udp(&packet, reverse->endpoint.local_ip,
+					 reverse->endpoint.source_ip,
+					 reverse->endpoint.listen_port,
+					 reverse->endpoint.source_port);
+	if (result)
+		return count_and_drop(skb, MUP_DROP_CHECKSUM);
+	return redirect_packet(reverse->ifindex);
+}
+
+/*
+ * mup_router_bridge_forward sends a peer packet of the node with a router
+ * bridge to the target of the bridge: from the source address of the bridge
+ * and the bridge port of the token of the peer. The WireGuard bytes stay as
+ * they are, without a token. A node without a router bridge has no path.
+ */
+__attribute__((noinline)) int mup_router_bridge_forward(struct __sk_buff *skb,
+							__u32 node)
+{
+	struct mup_packet packet = {};
+	struct peer_endpoint_key_v1 endpoint = {};
+	struct router_bridge_v1 *bridge;
+	__u32 peer_token = 0;
+	__u16 source_port;
+	int partial;
+	int result;
+
+	bridge = mup_router_bridge_of(node);
+	if (!bridge)
+		return count_and_drop(skb, MUP_DROP_NO_PATH);
+	if (parse_ipv4_udp_linear(skb, &packet) != MUP_DROP_NONE)
+		return count_and_drop(skb, MUP_DROP_MALFORMED_L4);
+	endpoint.source_ip = packet.ipv4->source;
+	endpoint.local_ip = packet.ipv4->destination;
+	endpoint.source_port = packet.source_port;
+	endpoint.listen_port = packet.destination_port;
+	/* Only a packet on loopback can still have CHECKSUM_PARTIAL here. */
+	partial = skb->ifindex == MUP_LOOPBACK_IFINDEX &&
+		  mup_udp_is_partial(&packet);
+	if (complete_udp_checksum(skb, &packet))
+		return count_and_drop(skb, MUP_DROP_CHECKSUM);
+	result = get_or_create_client_route(&endpoint, skb->ifindex, node & 7,
+					    &peer_token);
+	if (result != MUP_DROP_NONE)
+		return count_and_drop(skb, result);
+	if (peer_token == 0 || peer_token > MUP_MAX_PEER_TOKEN)
+		return count_and_drop(skb, MUP_DROP_MAP_INVARIANT);
+	source_port = MUP_ROUTER_BRIDGE_PORT_BASE + peer_token;
+	if (partial)
+		result = mup_rewrite_udp_pseudo(&packet, bridge->source_ip,
+						bridge->target_ip, source_port,
+						bridge->target_port);
+	else
+		result = mup_rewrite_udp(&packet, bridge->source_ip,
+					 bridge->target_ip, source_port,
+					 bridge->target_port);
+	if (result)
+		return count_and_drop(skb, MUP_DROP_CHECKSUM);
+	return redirect_packet(bridge->ifindex);
+}
+
 SEC("tc")
 int mup_client_ingress(struct __sk_buff *skb)
 {
@@ -2147,8 +2654,12 @@ int mup_client_ingress(struct __sk_buff *skb)
 	struct peer_endpoint_key_v1 endpoint = {};
 	struct peer_endpoint_value_v1 *reverse;
 	struct peer_token_value_v1 *forward;
+	struct client_listener_v1 *listener;
 	__u32 configuration_key = 0;
 	__u32 peer_token = 0;
+	__u32 node_mask;
+	__u32 routed;
+	__u32 node;
 	__u32 tag = 0;
 	int partial;
 	int result;
@@ -2161,14 +2672,26 @@ int mup_client_ingress(struct __sk_buff *skb)
 		return MUP_TCX_NEXT;
 	if (is_mup_control(&packet))
 		return MUP_TCX_NEXT;
+	/*
+	 * A router bridge uses the ports above MUP_ROUTER_BRIDGE_PORT_BASE
+	 * toward its target: a reply of the target comes to one, and a
+	 * forwarded packet to a local target comes back from one.
+	 */
+	if (packet.transport == MUP_TRANSPORT_UDP &&
+	    (packet.destination_port > MUP_ROUTER_BRIDGE_PORT_BASE ||
+	     packet.source_port > MUP_ROUTER_BRIDGE_PORT_BASE)) {
+		result = mup_router_bridge_in(skb);
+		if (result != MUP_ROUTER_BRIDGE_PASS)
+			return result;
+	}
 
 	peer_token = mup_read_peer_token(&packet);
 	if (peer_token) {
 		if (packet.ipv4->destination != configuration->advertised_ip)
 			return MUP_TCX_NEXT;
 		if (packet.transport == MUP_TRANSPORT_UDP) {
-			if (!bpf_map_lookup_elem(&path_groups,
-						 &packet.destination_port))
+			if (!mup_find_listener(packet.ipv4->destination,
+					       packet.destination_port))
 				return MUP_TCX_NEXT;
 		} else {
 			struct mup_icmphdr *icmp = packet.l4;
@@ -2192,13 +2715,13 @@ int mup_client_ingress(struct __sk_buff *skb)
 		if (!reverse)
 			return count_and_drop(skb, MUP_DROP_ROUTE_MISS);
 		/*
-		 * The group of the peer decides which sources can answer it. A
-		 * group with egress paths gets every reply on them, so the egress
-		 * paths come first, and a reply from a source that an ingress
-		 * path shares still counts on its egress path.
+		 * The group of the node of the peer decides which sources can
+		 * answer it. A group with egress paths gets every reply on them,
+		 * so the egress paths come first, and a reply from a source that
+		 * an ingress path shares still counts on its egress path.
 		 */
-		group = bpf_map_lookup_elem(&path_groups,
-					    &reverse->endpoint.listen_port);
+		node = reverse->node & 7;
+		group = bpf_map_lookup_elem(&path_groups, &node);
 		if (!group)
 			return count_and_drop(skb, MUP_DROP_DOWNSTREAM_SOURCE);
 		if (!is_client_down_source(&packet, group->down_mask, tag) &&
@@ -2215,6 +2738,7 @@ int mup_client_ingress(struct __sk_buff *skb)
 		if (!forward || forward->peer_token != peer_token)
 			return count_and_drop(skb, MUP_DROP_MAP_INVARIANT);
 		forward->last_seen_ns = reverse->last_seen_ns;
+		mup_router_learn(&packet, reverse);
 		if (complete_udp_checksum(skb, &packet) ||
 		    mup_clear_peer_token(&packet) ||
 		    mup_rewrite_udp(&packet, reverse->endpoint.local_ip,
@@ -2227,12 +2751,37 @@ int mup_client_ingress(struct __sk_buff *skb)
 
 	if (packet.transport != MUP_TRANSPORT_UDP)
 		return MUP_TCX_NEXT;
-	group = bpf_map_lookup_elem(&path_groups, &packet.destination_port);
-	if (!group)
+	listener = mup_find_listener(packet.ipv4->destination,
+				     packet.destination_port);
+	if (!listener)
+		return MUP_TCX_NEXT;
+	node_mask = listener->node_mask;
+	routed = listener->routed;
+	/* A listener without routing has one node, and each peer goes to it. */
+	node = mup_single_node(node_mask);
+	if (!routed && !bpf_map_lookup_elem(&path_groups, &node))
 		return MUP_TCX_NEXT;
 	result = validate_wg(&packet, 0, &peer_token);
 	if (result != MUP_DROP_NONE)
 		return count_and_drop(skb, result);
+	endpoint.source_ip = packet.ipv4->source;
+	endpoint.local_ip = packet.ipv4->destination;
+	endpoint.source_port = packet.source_port;
+	endpoint.listen_port = packet.destination_port;
+	if (routed) {
+		int routed_node = mup_route_peer(skb, &packet, &endpoint, node_mask);
+
+		if (routed_node < 0)
+			return count_and_drop(skb, (__u32)-routed_node);
+		node = routed_node & 7;
+	}
+	group = bpf_map_lookup_elem(&path_groups, &node);
+	/*
+	 * A node has a group or a router bridge, never both, so a node without
+	 * a group sends its peers to its router bridge.
+	 */
+	if (!group)
+		return mup_router_bridge_forward(skb, node);
 	/* Only a packet on loopback can still have CHECKSUM_PARTIAL here. */
 	partial = skb->ifindex == MUP_LOOPBACK_IFINDEX &&
 		  mup_udp_is_partial(&packet);
@@ -2240,11 +2789,8 @@ int mup_client_ingress(struct __sk_buff *skb)
 	if (complete_udp_checksum(skb, &packet))
 		return count_and_drop(skb, MUP_DROP_CHECKSUM);
 
-	endpoint.source_ip = packet.ipv4->source;
-	endpoint.local_ip = packet.ipv4->destination;
-	endpoint.source_port = packet.source_port;
-	endpoint.listen_port = packet.destination_port;
-	result = get_or_create_client_route(&endpoint, skb->ifindex, &peer_token);
+	result = get_or_create_client_route(&endpoint, skb->ifindex, node,
+					    &peer_token);
 	if (result != MUP_DROP_NONE)
 		return count_and_drop(skb, result);
 	/*

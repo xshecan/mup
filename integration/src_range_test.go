@@ -203,7 +203,8 @@ func runSourceRange(t *testing.T, prefix string, scenario sourceRangeScenario) {
   advertise: %s
   control_socket: %s
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
 %s`, clientAddress, clientSocket, strings.ReplaceAll(scenario.body, "SERVER", serverAddress))
 	if err := os.WriteFile(configuration, []byte(content), 0o600); err != nil {
 		t.Fatalf("write client configuration: %v", err)

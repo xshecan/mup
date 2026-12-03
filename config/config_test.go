@@ -13,7 +13,7 @@ func TestParsePathRoundTrip(t *testing.T) {
 
 	for _, raw := range []string{
 		"198.51.100.1:5000/udp", "198.51.100.2%eth1:5000/icmp", "198.51.100.1:9000-9099/udp",
-		"198.51.100.1:9000-9001/icmp via 194.225.72.0/28 per-peer",
+		"198.51.100.1:9000-9001/icmp via 198.18.5.0/28 per-peer",
 	} {
 		path, err := ParsePath(raw)
 		if err != nil {
@@ -109,9 +109,9 @@ func TestClientValidateAcceptsGroupsOfDifferentServers(t *testing.T) {
 	client := testClient(t,
 		// One server can have a UDP path and an ICMP path in one group, and the
 		// servers of a group can use different ports.
-		Group{ListenPort: 51820, Paths: testPaths(t, "198.51.100.1:5000/udp", "198.51.100.1:5000/icmp", "198.51.100.2:5001/udp")},
+		Group{Name: "n51820", Listen: Listen{Port: 51820}, Paths: testPaths(t, "198.51.100.1:5000/udp", "198.51.100.1:5000/icmp", "198.51.100.2:5001/udp")},
 		// One address with another port is another server behind port forwarding.
-		Group{ListenPort: 51821, Paths: testPaths(t, "198.51.100.1:6000/udp", "203.0.113.1:6000/icmp")},
+		Group{Name: "n51821", Listen: Listen{Port: 51821}, Paths: testPaths(t, "198.51.100.1:6000/udp", "203.0.113.1:6000/icmp")},
 	)
 	if err := client.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
@@ -122,11 +122,11 @@ func TestClientValidateAcceptsPortRangesThatDoNotOverlap(t *testing.T) {
 	t.Parallel()
 
 	client := testClient(t,
-		Group{ListenPort: 51820, Paths: testPaths(t,
-			"198.51.100.1:9000-9499/udp via 194.225.72.0/28",
-			"198.51.100.1:9500-9999/udp via 94.184.45.48/28",
+		Group{Name: "n51820", Listen: Listen{Port: 51820}, Paths: testPaths(t,
+			"198.51.100.1:9000-9499/udp via 198.18.5.0/28",
+			"198.51.100.1:9500-9999/udp via 198.18.11.48/28",
 			"198.51.100.1:9000-9999/icmp")},
-		Group{ListenPort: 51821, Paths: testPaths(t, "198.51.100.1:10000-10099/udp")},
+		Group{Name: "n51821", Listen: Listen{Port: 51821}, Paths: testPaths(t, "198.51.100.1:10000-10099/udp")},
 	)
 	if err := client.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
@@ -141,29 +141,29 @@ func TestClientValidateRejectsInvalidGroups(t *testing.T) {
 		"198.51.100.4:5000/udp", "198.51.100.5:5000/udp")
 	more := testPaths(t, "203.0.113.1:5000/udp", "203.0.113.2:5000/udp", "203.0.113.3:5000/udp", "203.0.113.4:5000/udp")
 	tests := map[string]Client{
-		"no advertised IP": {Groups: []Group{{ListenPort: 51820, Paths: one}}},
+		"no advertised IP": {Groups: []Group{{Name: "n51820", Listen: Listen{Port: 51820}, Paths: one}}},
 		"no groups":        testClient(t),
 		"zero listen port": testClient(t, Group{Paths: one}),
-		"bad return IP":    testClient(t, Group{ListenPort: 51820, Paths: []Path{{Server: netip.MustParseAddr("198.51.100.1"), ServerPort: 5000, ReturnIP: netip.MustParseAddr("0.0.0.0")}}}),
-		"same route twice": testClient(t, Group{ListenPort: 51820, Paths: append(testPaths(t, "198.51.100.1:5000/udp via 192.0.2.77"), one...)}),
-		"bad mode":         testClient(t, Group{ListenPort: 51820, Mode: ModeRepeater + 1, Paths: one}),
-		"no paths":         testClient(t, Group{ListenPort: 51820}),
+		"bad return IP":    testClient(t, Group{Name: "n51820", Listen: Listen{Port: 51820}, Paths: []Path{{Server: netip.MustParseAddr("198.51.100.1"), ServerPort: 5000, ReturnIP: netip.MustParseAddr("0.0.0.0")}}}),
+		"same route twice": testClient(t, Group{Name: "n51820", Listen: Listen{Port: 51820}, Paths: append(testPaths(t, "198.51.100.1:5000/udp via 192.0.2.77"), one...)}),
+		"bad mode":         testClient(t, Group{Name: "n51820", Listen: Listen{Port: 51820}, Mode: ModeRepeater + 1, Paths: one}),
+		"no paths":         testClient(t, Group{Name: "n51820", Listen: Listen{Port: 51820}}),
 		"duplicate group port": testClient(t,
-			Group{ListenPort: 51820, Paths: one},
-			Group{ListenPort: 51820, Paths: more[:1]}),
-		"duplicate path": testClient(t, Group{ListenPort: 51820, Paths: append(testPaths(t, "198.51.100.1:5000/udp"), one...)}),
+			Group{Name: "n51820", Listen: Listen{Port: 51820}, Paths: one},
+			Group{Name: "n51820", Listen: Listen{Port: 51820}, Paths: more[:1]}),
+		"duplicate path": testClient(t, Group{Name: "n51820", Listen: Listen{Port: 51820}, Paths: append(testPaths(t, "198.51.100.1:5000/udp"), one...)}),
 		"server in two groups": testClient(t,
-			Group{ListenPort: 51820, Paths: testPaths(t, "198.51.100.1:5000/udp")},
-			Group{ListenPort: 51821, Paths: testPaths(t, "198.51.100.1:5000/icmp")}),
-		"overlapping port ranges": testClient(t, Group{ListenPort: 51820, Paths: testPaths(t,
+			Group{Name: "n51820", Listen: Listen{Port: 51820}, Paths: testPaths(t, "198.51.100.1:5000/udp")},
+			Group{Name: "n51821", Listen: Listen{Port: 51821}, Paths: testPaths(t, "198.51.100.1:5000/icmp")}),
+		"overlapping port ranges": testClient(t, Group{Name: "n51820", Listen: Listen{Port: 51820}, Paths: testPaths(t,
 			"198.51.100.1:9000-9499/udp", "198.51.100.1:9499/udp via 192.0.2.77")}),
 		"port range in two groups": testClient(t,
-			Group{ListenPort: 51820, Paths: testPaths(t, "198.51.100.1:9000-9499/udp")},
-			Group{ListenPort: 51821, Paths: testPaths(t, "198.51.100.1:9400/icmp")}),
-		"bad last port": testClient(t, Group{ListenPort: 51820, Paths: []Path{{Server: netip.MustParseAddr("198.51.100.1"), ServerPort: 5000, LastPort: 5000}}}),
+			Group{Name: "n51820", Listen: Listen{Port: 51820}, Paths: testPaths(t, "198.51.100.1:9000-9499/udp")},
+			Group{Name: "n51821", Listen: Listen{Port: 51821}, Paths: testPaths(t, "198.51.100.1:9400/icmp")}),
+		"bad last port": testClient(t, Group{Name: "n51820", Listen: Listen{Port: 51820}, Paths: []Path{{Server: netip.MustParseAddr("198.51.100.1"), ServerPort: 5000, LastPort: 5000}}}),
 		"nine paths in all": testClient(t,
-			Group{ListenPort: 51820, Paths: nine},
-			Group{ListenPort: 51821, Paths: more}),
+			Group{Name: "n51820", Listen: Listen{Port: 51820}, Paths: nine},
+			Group{Name: "n51821", Listen: Listen{Port: 51821}, Paths: more}),
 	}
 	for name, client := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -205,7 +205,7 @@ func TestParsePortRange(t *testing.T) {
 func TestServerValidateTargetIngress(t *testing.T) {
 	t.Parallel()
 
-	valid := Server{Port: PortRange{First: 9000, Last: 9999}, Target: netip.MustParseAddrPort("160.119.74.6:51820"), TargetIngress: true}
+	valid := Server{Port: PortRange{First: 9000, Last: 9999}, Target: netip.MustParseAddrPort("198.18.3.6:51820"), TargetIngress: true}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid ingress delivery rejected: %v", err)
 	}
@@ -216,7 +216,7 @@ func TestServerValidateTargetIngress(t *testing.T) {
 	}
 	// An injected packet to a server port would come back to the server.
 	overlap := valid
-	overlap.Target = netip.MustParseAddrPort("160.119.74.6:9500")
+	overlap.Target = netip.MustParseAddrPort("198.18.3.6:9500")
 	if err := overlap.Validate(); err == nil {
 		t.Fatal("ingress delivery to a target port inside the server ports was accepted")
 	}

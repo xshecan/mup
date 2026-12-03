@@ -12,9 +12,9 @@ func TestWidePathsShowTheSourceRange(t *testing.T) {
 	t.Parallel()
 
 	paths := []api.Path{
-		{ID: 0, ListenPort: 51820, Server: "203.0.113.5", Port: 9000, Transport: "udp", SrcFirst: 20000, SrcLast: 20999},
-		{ID: 1, ListenPort: 51820, Server: "203.0.113.6", Port: 5000, Transport: "icmp", SrcFirst: 30000, SrcLast: 30000},
-		{ID: 2, ListenPort: 51820, Server: "203.0.113.7", Port: 5000, Transport: "udp"},
+		{ID: 0, ServerName: "alpha", Server: "203.0.113.5", Port: 9000, Transport: "udp", SrcFirst: 20000, SrcLast: 20999},
+		{ID: 1, ServerName: "alpha", Server: "203.0.113.6", Port: 5000, Transport: "icmp", SrcFirst: 30000, SrcLast: 30000},
+		{ID: 2, ServerName: "alpha", Server: "203.0.113.7", Port: 5000, Transport: "udp"},
 	}
 	var wide bytes.Buffer
 	printPaths(&wide, paths, true, testNow)

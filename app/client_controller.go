@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"math/bits"
 	"math/rand/v2"
@@ -141,7 +142,17 @@ func (p *clientPath) runtimePath() config.Path {
 // separate egress paths has egresses.
 type pathGroup struct {
 	settings dataplane.GroupSettings
-	egresses *egressSet
+	// name is the name of the server entry of the group, and listen is its
+	// own listen address, which is unset when the group has none. routed
+	// marks a group with a router entry. listenPort is the listen port that
+	// the group sends in its frames: its own listen port, or the router port.
+	// The mup servers know the group by it, so it only fills and checks the
+	// frames. Inside the client, the ID of settings names the group.
+	name       string
+	listen     config.Listen
+	routed     bool
+	listenPort uint16
+	egresses   *egressSet
 	// policy is the loss tolerance and the path choice of the ingress paths.
 	// chooser picks the path of a group that prefers latency, and chosen is
 	// its latest pick. dataMask holds the ingress paths of the group that
@@ -157,6 +168,18 @@ type pathGroup struct {
 	// while no path is usable, so the order changes only with the choice.
 	head    int
 	hasHead bool
+}
+
+// routerBridge is one router bridge of the client: its node ID and the
+// settings that the dataplane has.
+type routerBridge struct {
+	node     uint8
+	settings dataplane.RouterBridgeSettings
+}
+
+// name is the display name of the router bridge.
+func (b routerBridge) name() string {
+	return config.RouterBridgeName(b.settings.Target)
 }
 
 // clientEgressPath is one egress path of a group. It is healthy while the probes
@@ -210,10 +233,13 @@ func newerSequence(a, b uint32) bool {
 // the healthy mask, and an entry in the BPF path_config map. Paths can join
 // and leave while the client runs, but the groups stay fixed.
 type clientController struct {
-	mu            sync.Mutex
-	client        config.Client
-	nonce         uint64
-	groups        []*pathGroup
+	mu     sync.Mutex
+	client config.Client
+	nonce  uint64
+	groups []*pathGroup
+	// bridges are the router bridges, by node ID. They have no paths and
+	// never change.
+	bridges       []routerBridge
 	initial       []dataplane.PathSettings
 	dataplane     clientDataplane
 	resolver      routeResolver
@@ -266,6 +292,7 @@ type clientController struct {
 
 func newClientController(
 	client config.Client,
+	router *config.Router,
 	settings dataplane.ClientSettings,
 	plane clientDataplane,
 	resolver routeResolver,
@@ -279,6 +306,11 @@ func newClientController(
 		current := &pathGroup{settings: group}
 		var egress protocol.EgressSettings
 		if index < len(client.Groups) {
+			configured := client.Groups[index]
+			current.name = configured.Name
+			current.listen = configured.Listen
+			_, current.routed = router.Entry(configured.Name)
+			current.listenPort = configured.WireListenPort(router)
 			current.policy = ingressPolicy(client.Groups[index])
 			egress = egressSettings(client.Groups[index])
 		}
@@ -291,10 +323,15 @@ func newClientController(
 		}
 		groups = append(groups, current)
 	}
+	bridges := make([]routerBridge, 0, len(settings.RouterBridges))
+	for _, node := range slices.Sorted(maps.Keys(settings.RouterBridges)) {
+		bridges = append(bridges, routerBridge{node: node, settings: settings.RouterBridges[node]})
+	}
 	return &clientController{
 		client:        client,
 		nonce:         settings.InstanceNonce,
 		groups:        groups,
+		bridges:       bridges,
 		policies:      policies,
 		initial:       settings.Paths,
 		dataplane:     plane,
@@ -356,7 +393,11 @@ func (c *clientController) start(ctx context.Context) error {
 		if group.egresses == nil {
 			continue
 		}
-		splitPorts = append(splitPorts, group.settings.ListenPort)
+		// Two groups on the router listener send the same listen port, and
+		// one socket takes the frames of both.
+		if !slices.Contains(splitPorts, group.listenPort) {
+			splitPorts = append(splitPorts, group.listenPort)
+		}
 		for _, path := range c.client.Groups[index].EgressPaths {
 			c.egressSlots[egressSlot] = &clientEgressPath{path: path, group: group}
 			group.egresses.set(uint16(egressSlot), path)
@@ -399,6 +440,9 @@ func (c *clientController) start(ctx context.Context) error {
 		}
 	}
 	c.nextPriority = len(c.initial)
+	for _, bridge := range c.bridges {
+		c.logger.Printf("client: the router %s sends its peers from %s on %s", bridge.name(), bridge.settings.Source, c.interfaceName(bridge.settings.Ifindex))
+	}
 	return c.publishHealthLocked()
 }
 
@@ -417,7 +461,7 @@ func (c *clientController) startHealthLocked(slot int, ingressReflect bool) erro
 func (c *clientController) registrationLocked(group *pathGroup, path config.Path, slot int) pathRegistration {
 	registration := pathRegistration{
 		advertisedIP: c.client.AdvertisedIP,
-		listenPort:   group.settings.ListenPort,
+		listenPort:   group.listenPort,
 		returnIP:     path.ReturnIP,
 		path:         path,
 		nonce:        c.nonce,
@@ -656,35 +700,40 @@ func (c *clientController) writePathStateLocked(force bool) error {
 	return nil
 }
 
-// groupLocked finds a group by listen port. A zero port selects the only group
-// of a client that has one group.
-func (c *clientController) groupLocked(listenPort uint16) (*pathGroup, error) {
-	if listenPort == 0 {
+// groupLocked finds a group by the name of its server entry. An empty name
+// selects the only group of a client that has one group.
+func (c *clientController) groupLocked(server string) (*pathGroup, error) {
+	for _, bridge := range c.bridges {
+		if server == bridge.name() || server == bridge.settings.Target.String() {
+			return nil, badRequest(fmt.Errorf("the router %s sends its peers straight to its target, so it has no paths or modes: choose a server", bridge.name()))
+		}
+	}
+	if server == "" {
 		if len(c.groups) != 1 {
-			return nil, badRequest(fmt.Errorf("the client has %d groups, so choose one with its listen port", len(c.groups)))
+			return nil, badRequest(fmt.Errorf("the client has %d servers, so choose one by its name", len(c.groups)))
 		}
 		return c.groups[0], nil
 	}
 	for _, group := range c.groups {
-		if group.settings.ListenPort == listenPort {
+		if group.name == server {
 			return group, nil
 		}
 	}
-	return nil, notFound("no group has listen port %d", listenPort)
+	return nil, notFound("the client has no server named %q", server)
 }
 
 // AddPath adds a path to a free slot in a group. The new path stays unhealthy
 // until the server answers its first REGISTER.
-func (c *clientController) AddPath(raw string, listenPort uint16) (api.Path, error) {
-	return c.addPath(raw, listenPort, false)
+func (c *clientController) AddPath(raw, server string) (api.Path, error) {
+	return c.addPath(raw, server, false)
 }
 
 // AddBridge adds an ingress path through a MUP bridge to a group with egress paths.
-func (c *clientController) AddBridge(raw string, listenPort uint16) (api.Path, error) {
-	return c.addPath(raw, listenPort, true)
+func (c *clientController) AddBridge(raw, server string) (api.Path, error) {
+	return c.addPath(raw, server, true)
 }
 
-func (c *clientController) addPath(raw string, listenPort uint16, bridge bool) (api.Path, error) {
+func (c *clientController) addPath(raw, server string, bridge bool) (api.Path, error) {
 	path, err := config.ParsePath(raw)
 	if err != nil {
 		return api.Path{}, badRequest(err)
@@ -695,7 +744,7 @@ func (c *clientController) addPath(raw string, listenPort uint16, bridge bool) (
 	if c.ctx == nil {
 		return api.Path{}, unavailable("the client is still starting")
 	}
-	group, err := c.groupLocked(listenPort)
+	group, err := c.groupLocked(server)
 	if err != nil {
 		return api.Path{}, err
 	}
@@ -703,7 +752,7 @@ func (c *clientController) addPath(raw string, listenPort uint16, bridge bool) (
 		return api.Path{}, badRequest(errors.New("an ingress bridge has no via, because it passes the client packets on to the server"))
 	}
 	if bridge && group.egresses == nil {
-		return api.Path{}, conflict("the group of listen port %d has no egress paths, and a bridge needs a group with ingress and egress", group.settings.ListenPort)
+		return api.Path{}, conflict("server %s has no egress paths, and a bridge needs a server with ingress and egress", group.name)
 	}
 	if bridge && path.HasSrc() && path.Transport == protocol.TransportICMP {
 		return api.Path{}, badRequest(errors.New("an ICMP ingress bridge has no source range, because the bridge finds its entry by the identifier"))
@@ -720,8 +769,11 @@ func (c *clientController) addPath(raw string, listenPort uint16, bridge bool) (
 			return api.Path{}, conflict("path %s shares a server port with path %d", path, index)
 		}
 		if current.group != group && current.path.SharesServerPort(path) {
-			return api.Path{}, conflict("server %s:%s is in the group of listen port %d, and a server port can serve one group", path.Server, path.Ports(), current.group.settings.ListenPort)
+			return api.Path{}, conflict("%s:%s is in the paths of server %s, and a server port can serve one server entry", path.Server, path.Ports(), current.group.name)
 		}
+	}
+	if err := c.wirePortClashLocked(group, path); err != nil {
+		return api.Path{}, err
 	}
 	if slot < 0 {
 		return api.Path{}, conflict("the client already has %d paths", config.MaxPaths)
@@ -774,16 +826,16 @@ func (c *clientController) addPath(raw string, listenPort uint16, bridge bool) (
 // AddEgressPath adds an egress path to a group with separate egress paths. The ingress
 // paths send it to the servers with their next REGISTER, and it stays
 // unhealthy until the first probe arrives on it.
-func (c *clientController) AddEgressPath(raw string, listenPort uint16) (api.Path, error) {
-	return c.addEgressPath(raw, listenPort, false)
+func (c *clientController) AddEgressPath(raw, server string) (api.Path, error) {
+	return c.addEgressPath(raw, server, false)
 }
 
 // AddEgressBridge adds an egress path through a MUP bridge.
-func (c *clientController) AddEgressBridge(raw string, listenPort uint16) (api.Path, error) {
-	return c.addEgressPath(raw, listenPort, true)
+func (c *clientController) AddEgressBridge(raw, server string) (api.Path, error) {
+	return c.addEgressPath(raw, server, true)
 }
 
-func (c *clientController) addEgressPath(raw string, listenPort uint16, bridge bool) (api.Path, error) {
+func (c *clientController) addEgressPath(raw, server string, bridge bool) (api.Path, error) {
 	path, err := config.ParsePath(raw)
 	if err != nil {
 		return api.Path{}, badRequest(err)
@@ -800,12 +852,12 @@ func (c *clientController) addEgressPath(raw string, listenPort uint16, bridge b
 	if c.ctx == nil {
 		return api.Path{}, unavailable("the client is still starting")
 	}
-	group, err := c.groupLocked(listenPort)
+	group, err := c.groupLocked(server)
 	if err != nil {
 		return api.Path{}, err
 	}
 	if group.egresses == nil {
-		return api.Path{}, conflict("the group of listen port %d has no egress paths, because its paths carry both directions", group.settings.ListenPort)
+		return api.Path{}, conflict("server %s has no egress paths, because its paths carry both directions", group.name)
 	}
 	slot := -1
 	for index, current := range c.egressSlots {
@@ -818,6 +870,9 @@ func (c *clientController) addEgressPath(raw string, listenPort uint16, bridge b
 		if current.path.SameEgressPath(path) {
 			return api.Path{}, conflict("egress path %s is already egress path %d", path, index)
 		}
+	}
+	if err := c.wirePortClashLocked(group, path); err != nil {
+		return api.Path{}, err
 	}
 	if slot < 0 {
 		return api.Path{}, conflict("the client already has %d egress paths", dataplane.MaxEgressPaths)
@@ -847,7 +902,7 @@ func (c *clientController) RemoveEgressPath(id int) error {
 	}
 	group := c.egressSlots[id].group
 	if bits.OnesCount8(group.settings.DownMask) == 1 {
-		return conflict("egress path %d is the last egress path of the group of listen port %d, add another egress path first", id, group.settings.ListenPort)
+		return conflict("egress path %d is the last egress path of server %s. Add another egress path first", id, group.name)
 	}
 	if err := c.setEgressMaskLocked(group, group.settings.DownMask&^(1<<id)); err != nil {
 		return err
@@ -863,19 +918,19 @@ func (c *clientController) RemoveEgressPath(id int) error {
 
 // SetEgressMode changes the egress mode of a group with separate egress
 // paths. The servers take it with the next REGISTER of an ingress path.
-func (c *clientController) SetEgressMode(raw string, listenPort uint16) error {
+func (c *clientController) SetEgressMode(raw, server string) error {
 	mode, err := config.ParseMode(raw)
 	if err != nil {
 		return badRequest(err)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	group, err := c.groupLocked(listenPort)
+	group, err := c.groupLocked(server)
 	if err != nil {
 		return err
 	}
 	if group.egresses == nil {
-		return conflict("the group of listen port %d has no egress paths, because its paths carry both directions", group.settings.ListenPort)
+		return conflict("server %s has no egress paths, because its paths carry both directions", group.name)
 	}
 	updated := group.settings
 	updated.EgressMode = mode
@@ -925,7 +980,7 @@ func (c *clientController) handleEgressACK(ack egressProbe) {
 		return
 	}
 	ingress := c.slots[frame.PathID]
-	if ingress == nil || ingress.group.egresses == nil || frame.ListenPort != ingress.group.settings.ListenPort {
+	if ingress == nil || ingress.group.egresses == nil || frame.ListenPort != ingress.group.listenPort {
 		return
 	}
 	slot := int(frame.PathID)
@@ -1096,7 +1151,7 @@ func (c *clientController) RemovePath(id int) error {
 	}
 	group := c.slots[id].group
 	if bits.OnesCount8(group.settings.PathMask) == 1 {
-		return conflict("path %d is the last path of the group of listen port %d, add another path first", id, group.settings.ListenPort)
+		return conflict("path %d is the last path of server %s. Add another path first", id, group.name)
 	}
 	c.slots[id].cancel()
 	c.slots[id] = nil
@@ -1120,14 +1175,14 @@ func (c *clientController) RemovePath(id int) error {
 	return c.syncPathSettingsLocked()
 }
 
-func (c *clientController) SetMode(raw string, listenPort uint16) error {
+func (c *clientController) SetMode(raw, server string) error {
 	mode, err := config.ParseMode(raw)
 	if err != nil {
 		return badRequest(err)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	group, err := c.groupLocked(listenPort)
+	group, err := c.groupLocked(server)
 	if err != nil {
 		return err
 	}
@@ -1167,6 +1222,7 @@ func (c *clientController) Status() (api.Status, error) {
 		TokensFree:        snapshot.PeerTokensAvailable,
 		TokensQuarantined: snapshot.PeerQuarantined,
 		TokensQuota:       uint64(protocol.MaxPeerToken),
+		RouterBridges:     c.routerBridgesLocked(routes),
 	}
 	return api.Status{Role: api.RoleClient, StartedAt: c.startedAt, Client: status, Drops: apiDrops(snapshot)}, nil
 }
@@ -1175,10 +1231,15 @@ func (c *clientController) groupsLocked(paths []api.Path, routes []dataplane.Cli
 	groups := make([]api.Group, 0, len(c.groups))
 	for _, group := range c.groups {
 		converted := api.Group{
-			ListenPort:       group.settings.ListenPort,
+			Server:           group.name,
+			Router:           group.routed,
+			WirePort:         group.listenPort,
 			Mode:             group.settings.Mode.String(),
 			TolerancePercent: group.policy.tolerance.Percent(),
 			Prefer:           group.policy.prefer(),
+		}
+		if group.listen.IsSet() {
+			converted.Listen = group.listen.String()
 		}
 		if group.egresses != nil {
 			converted.EgressMode = group.settings.EgressMode.String()
@@ -1189,7 +1250,7 @@ func (c *clientController) groupsLocked(paths []api.Path, routes []dataplane.Cli
 			}
 		}
 		for _, path := range paths {
-			if path.ListenPort != converted.ListenPort {
+			if path.ServerName != group.name {
 				continue
 			}
 			if path.Direction == directionEgress {
@@ -1205,7 +1266,7 @@ func (c *clientController) groupsLocked(paths []api.Path, routes []dataplane.Cli
 			}
 		}
 		for _, route := range routes {
-			if route.Local.Port() == converted.ListenPort {
+			if route.Node == group.settings.ID {
 				converted.Peers++
 			}
 		}
@@ -1214,10 +1275,51 @@ func (c *clientController) groupsLocked(paths []api.Path, routes []dataplane.Cli
 	return groups
 }
 
+// routerBridgesLocked returns the router bridges with the peer count of
+// each, or nil for a client without one.
+func (c *clientController) routerBridgesLocked(routes []dataplane.ClientRoute) []api.RouterBridge {
+	if len(c.bridges) == 0 {
+		return nil
+	}
+	bridges := make([]api.RouterBridge, 0, len(c.bridges))
+	for _, bridge := range c.bridges {
+		converted := api.RouterBridge{
+			Name:   bridge.name(),
+			Target: bridge.settings.Target.String(),
+			Source: bridge.settings.Source.String(),
+		}
+		for _, route := range routes {
+			if route.Node == bridge.node {
+				converted.Peers++
+			}
+		}
+		bridges = append(bridges, converted)
+	}
+	return bridges
+}
+
 func (c *clientController) Paths() ([]api.Path, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.pathsLocked(), nil
+}
+
+// serverName returns the name of the server entry with a node ID, the
+// display name of the router bridge with the ID, or an empty name for an ID
+// that neither has. The groups and the bridges never change, so it needs no
+// lock.
+func (c *clientController) serverName(node uint8) string {
+	for _, group := range c.groups {
+		if group.settings.ID == node {
+			return group.name
+		}
+	}
+	for _, bridge := range c.bridges {
+		if bridge.node == node {
+			return bridge.name()
+		}
+	}
+	return ""
 }
 
 func (c *clientController) Peers() (api.PeerList, error) {
@@ -1229,6 +1331,7 @@ func (c *clientController) Peers() (api.PeerList, error) {
 	for _, route := range routes {
 		peers = append(peers, api.Peer{
 			Token:       route.Token,
+			Server:      c.serverName(route.Node),
 			Address:     route.Peer.String(),
 			Local:       route.Local.String(),
 			Interface:   c.interfaceName(route.Ifindex),
@@ -1282,7 +1385,7 @@ func (c *clientController) egressPathLocked(slot int, seen [dataplane.MaxEgressP
 		Direction:   directionEgress,
 		Bridge:      egress.path.Bridge,
 		BridgeVia:   egress.path.BridgeVia,
-		ListenPort:  egress.group.settings.ListenPort,
+		ServerName:  egress.group.name,
 		Server:      egress.path.Server.String(),
 		Port:        egress.path.ServerPort,
 		Transport:   egress.path.Transport.String(),
@@ -1335,7 +1438,7 @@ func (c *clientController) pathLocked(slot int, inUse [config.MaxPaths]bool) api
 		ID:          slot,
 		Direction:   direction,
 		Bridge:      current.path.Bridge,
-		ListenPort:  current.group.settings.ListenPort,
+		ServerName:  current.group.name,
 		Server:      current.path.Server.String(),
 		Port:        current.port,
 		FirstPort:   firstPort,
@@ -1418,4 +1521,40 @@ func interfaceName(ifindex int) string {
 		return strconv.Itoa(ifindex)
 	}
 	return networkInterface.Name
+}
+
+// wirePortClashLocked refuses a path of group whose server another group
+// already uses with the same wire listen port. A mup server names a group by
+// the listen port of the client, so two such groups would merge on it.
+func (c *clientController) wirePortClashLocked(group *pathGroup, path config.Path) error {
+	clash := func(other *pathGroup, used config.Path) error {
+		if other == group || other.listenPort != group.listenPort {
+			return nil
+		}
+		for _, mine := range []netip.Addr{path.Server, path.NamedServer} {
+			if !mine.IsValid() {
+				continue
+			}
+			if mine == used.Server || mine == used.NamedServer {
+				return conflict("servers %s and %s both send the listen port %d and would use the server %s, but a server knows one group for each listen port of a client",
+					other.name, group.name, group.listenPort, mine)
+			}
+		}
+		return nil
+	}
+	for _, current := range c.slots {
+		if current != nil {
+			if err := clash(current.group, current.path); err != nil {
+				return err
+			}
+		}
+	}
+	for _, current := range c.egressSlots {
+		if current != nil {
+			if err := clash(current.group, current.path); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

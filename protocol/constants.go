@@ -154,6 +154,12 @@ const (
 	// DropRateLimit drops a data packet when no path of its group has room
 	// for it under the bandwidth limits of the paths.
 	DropRateLimit
+	// DropRouterNoMatch drops a handshake initiation on a routed listener
+	// whose mac1 matches the router key of no node of the listener.
+	DropRouterNoMatch
+	// DropRouterUnknown drops a packet on a routed listener from an unknown
+	// endpoint whose receiver index names no node.
+	DropRouterUnknown
 )
 
 // dropReasonNames matches the MUP_DROP_* names in bpf/include/mup_abi.h.
@@ -185,6 +191,8 @@ var dropReasonNames = [...]string{
 	DropBridgePacket:      "BRIDGE_PACKET",
 	DropBridgeSize:        "BRIDGE_SIZE",
 	DropRateLimit:         "RATE_LIMIT",
+	DropRouterNoMatch:     "ROUTER_NO_MATCH",
+	DropRouterUnknown:     "ROUTER_UNKNOWN",
 }
 
 func (r DropReason) String() string {

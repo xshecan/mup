@@ -15,7 +15,8 @@ func TestLoadClientWithSeparateDirections(t *testing.T) {
 client:
   advertise: 192.0.2.10
   servers:
-    - port: 51820
+    - server: n51820
+      listen: 51820
       ingress:
         mode: balancer
         routes:
@@ -26,9 +27,10 @@ client:
         routes:
           - 203.0.113.5:9200/icmp via 198.51.100.0/28 per-packet
           - 203.0.113.6:9300/udp
-    - port: 51821
+    - server: n51821
+      listen: 51821
       routes:
-        - 198.51.100.20:6000/udp via 1.1.1.1
+        - 198.51.100.20:6000/udp via 198.18.18.1
 `))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -158,7 +160,8 @@ func TestLoadClientRejectsBadDirections(t *testing.T) {
 client:
   advertise: 192.0.2.10
   servers:
-    - port: 51820`+tt.group+"\n"))
+    - server: n51820
+      listen: 51820`+tt.group+"\n"))
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("Load error = %v, want one with %q", err, tt.want)
 			}
@@ -173,12 +176,13 @@ func TestIngressRouteReflectParses(t *testing.T) {
 client:
   advertise: 192.0.2.10
   servers:
-    - port: 51820
+    - server: n51820
+      listen: 51820
       ingress:
         routes:
           - 203.0.113.5:9000/icmp via 198.51.100.1
-          - 203.0.113.5:9100/icmp via 87.107.117.192/28 per-packet
-          - 203.0.113.5:9200/udp via 194.225.72.10
+          - 203.0.113.5:9100/icmp via 198.18.4.192/28 per-packet
+          - 203.0.113.5:9200/udp via 198.18.5.10
       egress:
         routes:
           - 203.0.113.5:9300/udp
@@ -212,7 +216,7 @@ func TestSymmetricRouteIsNotIngressReflect(t *testing.T) {
 func TestClientAcceptsEightEgressPaths(t *testing.T) {
 	t.Parallel()
 
-	group := Group{ListenPort: 51820, Paths: []Path{mustPath(t, "203.0.113.5:9000/udp")}}
+	group := Group{Name: "n51820", Listen: Listen{Port: 51820}, Paths: []Path{mustPath(t, "203.0.113.5:9000/udp")}}
 	for port := 9200; port < 9209; port++ {
 		group.EgressPaths = append(group.EgressPaths, Path{
 			Server: netip.MustParseAddr("203.0.113.5"), ServerPort: uint16(port), Transport: protocol.TransportUDP,
@@ -246,7 +250,8 @@ func TestLoadClientRejectsRemovedNames(t *testing.T) {
 client:
   advertise: 192.0.2.10
   servers:
-    - port: 51820
+    - server: n51820
+      listen: 51820
 `
 	const routes = `
         routes:

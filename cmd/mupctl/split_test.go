@@ -17,14 +17,14 @@ func splitClientStatus() api.Status {
 			Generation:   2,
 			TokensFree:   4095,
 			Groups: []api.Group{
-				{ListenPort: 51820, Mode: "failover", Paths: 1, HealthyPaths: 1, EgressMode: "repeater", EgressPaths: 2, HealthyEgressPaths: 1},
-				{ListenPort: 51821, Mode: "balancer", Paths: 1, HealthyPaths: 1},
+				{Server: "alpha", Listen: "51820", Mode: "failover", Paths: 1, HealthyPaths: 1, EgressMode: "repeater", EgressPaths: 2, HealthyEgressPaths: 1},
+				{Server: "beta", Listen: "51821", Mode: "balancer", Paths: 1, HealthyPaths: 1},
 			},
 			Paths: []api.Path{
-				{ID: 0, Direction: "ingress", ListenPort: 51820, Server: "203.0.113.5", Port: 9000, Transport: "udp", Interface: "eth0", Healthy: true, InUse: true, LastACK: testNow.Add(-4 * time.Second), RTTSeconds: 0.07},
-				{ID: 1, ListenPort: 51821, Server: "203.0.113.6", Port: 5000, Transport: "icmp", Interface: "eth0", Healthy: true, InUse: true, LastACK: testNow.Add(-2 * time.Second)},
-				{ID: 0, Direction: "egress", ListenPort: 51820, Server: "203.0.113.5", Port: 9200, Transport: "icmp", ReturnIP: "198.51.100.0/28", Healthy: true, InUse: true, LastProbe: testNow.Add(-time.Second), RTTSeconds: 0.0345},
-				{ID: 1, Direction: "egress", ListenPort: 51820, Server: "203.0.113.5", Port: 9300, Transport: "udp"},
+				{ID: 0, Direction: "ingress", ServerName: "alpha", Server: "203.0.113.5", Port: 9000, Transport: "udp", Interface: "eth0", Healthy: true, InUse: true, LastACK: testNow.Add(-4 * time.Second), RTTSeconds: 0.07},
+				{ID: 1, ServerName: "beta", Server: "203.0.113.6", Port: 5000, Transport: "icmp", Interface: "eth0", Healthy: true, InUse: true, LastACK: testNow.Add(-2 * time.Second)},
+				{ID: 0, Direction: "egress", ServerName: "alpha", Server: "203.0.113.5", Port: 9200, Transport: "icmp", ReturnIP: "198.51.100.0/28", Healthy: true, InUse: true, LastProbe: testNow.Add(-time.Second), RTTSeconds: 0.0345},
+				{ID: 1, Direction: "egress", ServerName: "alpha", Server: "203.0.113.5", Port: 9300, Transport: "udp"},
 			},
 		},
 	}
@@ -40,14 +40,14 @@ func TestStatusShowsSeparateDirections(t *testing.T) {
 	for _, want := range []string{
 		"Paths:          2/2 healthy, generation 2",
 		"Egress paths:   1/2 healthy",
-		"GROUP   MODE       PATHS         EGRESS MODE   EGRESS PATHS   PEERS",
-		"51820   failover   1/1 healthy   repeater      1/2 healthy    0",
-		"51821   balancer   1/1 healthy   -             -              0",
-		"ID   PATH      GROUP   SERVER",
-		"0    ingress   51820   203.0.113.5:9000   udp         -                 eth0        active      4s ago",
-		"0    egress    51820   203.0.113.5:9200   icmp        198.51.100.0/28   -           active      1s ago   34.5ms",
-		"1    egress    51820   203.0.113.5:9300   udp         -                 -           unhealthy   never",
-		"1    -         51821   203.0.113.6:5000   icmp",
+		"SERVER   LISTEN   MODE       PATHS         EGRESS MODE   EGRESS PATHS   PEERS",
+		"alpha    51820    failover   1/1 healthy   repeater      1/2 healthy    0",
+		"beta     51821    balancer   1/1 healthy   -             -              0",
+		"ID   PATH      SERVER   ADDRESS",
+		"0    ingress   alpha    203.0.113.5:9000   udp         -                 eth0        active      4s ago",
+		"0    egress    alpha    203.0.113.5:9200   icmp        198.51.100.0/28   -           active      1s ago   34.5ms",
+		"1    egress    alpha    203.0.113.5:9300   udp         -                 -           unhealthy   never",
+		"1    -         beta     203.0.113.6:5000   icmp",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Fatalf("status output misses %q:\n%s", want, stdout)
@@ -59,14 +59,14 @@ func TestEgressPathCommands(t *testing.T) {
 	t.Parallel()
 
 	daemon := fakeDaemon(t, splitClientStatus())
-	if code, stdout, stderr := runCommand(t, daemon, "add", "path", "203.0.113.8:9300/udp", "via", "198.51.100.0/28", "per-packet", "--egress", "--group", "51820"); code != 0 ||
-		!strings.Contains(stdout, "egress-path/4 created in group 51820 (203.0.113.8:9300/udp via 198.51.100.0/28, unhealthy until the first probe)") {
+	if code, stdout, stderr := runCommand(t, daemon, "add", "path", "203.0.113.8:9300/udp", "via", "198.51.100.0/28", "per-packet", "--egress", "--server", "alpha"); code != 0 ||
+		!strings.Contains(stdout, "egress-path/4 created in server alpha (203.0.113.8:9300/udp via 198.51.100.0/28, unhealthy until the first probe)") {
 		t.Fatalf("add egress path = %d, %q, %q", code, stdout, stderr)
 	}
 	if code, stdout, stderr := runCommand(t, daemon, "delete", "path", "1", "--egress"); code != 0 || stdout != "egress-path/1 deleted\n" {
 		t.Fatalf("delete egress path = %d, %q, %q", code, stdout, stderr)
 	}
-	if code, stdout, stderr := runCommand(t, daemon, "set", "mode", "balancer", "--egress", "--group", "51821"); code != 0 || stdout != "egress mode set to balancer\n" {
+	if code, stdout, stderr := runCommand(t, daemon, "set", "mode", "balancer", "--egress", "--server", "beta"); code != 0 || stdout != "egress mode set to balancer\n" {
 		t.Fatalf("set egress mode = %d, %q, %q", code, stdout, stderr)
 	}
 	if code, _, stderr := runCommand(t, daemon, "get", "paths", "--egress"); code != 2 && !strings.Contains(stderr, "--egress works only") {

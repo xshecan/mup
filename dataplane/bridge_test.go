@@ -13,7 +13,7 @@ func TestEncodeEgressPathEntryOfABridge(t *testing.T) {
 
 	client := ClientKey{AdvertisedIP: netip.MustParseAddr("192.0.2.10"), InstanceNonce: 7}
 	entry := EgressPathEntry{
-		Client: client, PathID: 1, Server: netip.MustParseAddr("5.6.7.8"), ServerPort: 9200,
+		Client: client, PathID: 1, Server: netip.MustParseAddr("198.18.16.8"), ServerPort: 9200,
 		Transport: protocol.TransportICMP, Ifindex: 3, ReturnIP: netip.MustParseAddr("198.51.100.9"),
 		Bridge: true, LocalIP: netip.MustParseAddr("203.0.113.5"),
 	}
@@ -35,9 +35,9 @@ func TestBridgeSettingsEncoding(t *testing.T) {
 	t.Parallel()
 
 	settings := BridgeSettings{Entries: []BridgeEntry{{
-		Server: netip.MustParseAddr("46.102.130.95"),
+		Server: netip.MustParseAddr("198.18.1.95"),
 		Ports:  config.PortRange{First: 9000, Last: 9399},
-		Allow:  []netip.Prefix{netip.MustParsePrefix("46.102.130.17/24")},
+		Allow:  []netip.Prefix{netip.MustParsePrefix("198.18.1.17/24")},
 	}}}
 	configurations, err := encodeBridgeConfigs(settings)
 	if err != nil {
@@ -57,7 +57,7 @@ func TestBridgeSettingsEncoding(t *testing.T) {
 		t.Fatalf("bridgeSenders: %v", err)
 	}
 	if len(senders) != 2 || senders[0].Prefixlen != 64 || senders[0].Bridge != 0 || ipv4FromWord(senders[0].Address) != settings.Entries[0].Server ||
-		senders[1].Prefixlen != 32+24 || senders[1].Bridge != 0 || ipv4FromWord(senders[1].Address) != netip.MustParseAddr("46.102.130.0") {
+		senders[1].Prefixlen != 32+24 || senders[1].Bridge != 0 || ipv4FromWord(senders[1].Address) != netip.MustParseAddr("198.18.1.0") {
 		t.Fatalf("senders = %#v", senders)
 	}
 	settings.Entries[0].Allow = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
@@ -74,14 +74,14 @@ func TestBridgeSettingsEncodingOfSeveralEntries(t *testing.T) {
 
 	settings := BridgeSettings{Entries: []BridgeEntry{
 		{
-			Server: netip.MustParseAddr("160.119.74.33"),
+			Server: netip.MustParseAddr("198.18.3.33"),
 			Ports:  config.PortRange{First: 9000, Last: 9999},
-			Allow:  []netip.Prefix{netip.MustParsePrefix("79.175.167.5/32"), netip.MustParsePrefix("46.102.130.95/32")},
+			Allow:  []netip.Prefix{netip.MustParsePrefix("198.18.10.5/32"), netip.MustParsePrefix("198.18.1.95/32")},
 		},
 		{
-			Server: netip.MustParseAddr("178.160.229.46"),
+			Server: netip.MustParseAddr("198.18.8.46"),
 			Ports:  config.PortRange{First: 5000, Last: 5005},
-			Allow:  []netip.Prefix{netip.MustParsePrefix("79.175.167.5/32"), netip.MustParsePrefix("178.160.228.7/24")},
+			Allow:  []netip.Prefix{netip.MustParsePrefix("198.18.10.5/32"), netip.MustParsePrefix("198.18.9.7/24")},
 		},
 	}}
 	configurations, err := encodeBridgeConfigs(settings)
@@ -110,8 +110,8 @@ func TestBridgeSettingsEncodingOfSeveralEntries(t *testing.T) {
 		address   string
 	}
 	want := []sender{
-		{64, 0, "160.119.74.33"}, {64, 0, "79.175.167.5"}, {64, 0, "46.102.130.95"},
-		{64, 1, "178.160.229.46"}, {64, 1, "79.175.167.5"}, {56, 1, "178.160.228.0"},
+		{64, 0, "198.18.3.33"}, {64, 0, "198.18.10.5"}, {64, 0, "198.18.1.95"},
+		{64, 1, "198.18.8.46"}, {64, 1, "198.18.10.5"}, {56, 1, "198.18.9.0"},
 	}
 	if len(senders) != len(want) {
 		t.Fatalf("senders = %#v, want %d keys", senders, len(want))
@@ -127,7 +127,7 @@ func TestBridgeSettingsEncodingOfSeveralEntries(t *testing.T) {
 func TestBridgeSettingsRefuseAnEmptyOrLongList(t *testing.T) {
 	t.Parallel()
 
-	entry := BridgeEntry{Server: netip.MustParseAddr("160.119.74.33"), Ports: config.SinglePort(9000)}
+	entry := BridgeEntry{Server: netip.MustParseAddr("198.18.3.33"), Ports: config.SinglePort(9000)}
 	tooMany := make([]BridgeEntry, MaxBridges+1)
 	for index := range tooMany {
 		tooMany[index] = entry

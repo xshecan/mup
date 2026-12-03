@@ -35,7 +35,7 @@ func TestApplyClientSettingsPublishesHealthyStateLast(t *testing.T) {
 		InstanceNonce: 1,
 		AdvertisedIP:  netip.MustParseAddr("192.0.2.10"),
 		HealthyMask:   1,
-		Groups:        []GroupSettings{{ListenPort: 51820, Mode: config.ModeFailover, PathMask: 1}},
+		Groups:        []GroupSettings{{ID: 0, Mode: config.ModeFailover, PathMask: 1}},
 		Paths: []PathSettings{{
 			DestinationIP: netip.MustParseAddr("198.51.100.1"),
 			SourceIP:      netip.MustParseAddr("203.0.113.1"),
@@ -68,6 +68,65 @@ type valueMap struct {
 func (m *valueMap) Update(_, value interface{}, _ ebpf.MapUpdateFlags) error {
 	m.value = value
 	return nil
+}
+
+// A full apply writes the router keys of every node and the groups before
+// the listeners, so a new listener never names a node without its group or
+// key.
+func TestApplyClientSettingsWritesTheListenersAfterTheGroups(t *testing.T) {
+	t.Parallel()
+
+	var log []string
+	keys := &keyMap{values: map[uint32]mupRouterKeyV1{}}
+	maps := configurationMaps{
+		client:     recordingMap{name: "client", log: &log},
+		groups:     recordingMap{name: "group", log: &log},
+		paths:      recordingMap{name: "path", log: &log},
+		returns:    recordingMap{name: "return", log: &log},
+		state:      recordingMap{name: "state", log: &log},
+		listeners:  recordingMap{name: "listener", log: &log},
+		routerKeys: loggingMap{name: "key", log: &log, next: keys},
+	}
+	settings := testClientSettings()
+	settings.Listeners = []ListenerSettings{{Port: 51820, NodeMask: 0b11, Routed: true}}
+	settings.RouterKeys = map[uint8][32]byte{1: {7}}
+	if err := applyClientSettings(maps, settings); err != nil {
+		t.Fatalf("applyClientSettings: %v", err)
+	}
+	var order []string
+	for _, name := range log {
+		if name == "key" || name == "group" || name == "listener" {
+			if len(order) == 0 || order[len(order)-1] != name {
+				order = append(order, name)
+			}
+		}
+	}
+	if len(order) != 3 || order[0] != "key" || order[1] != "group" || order[2] != "listener" {
+		t.Fatalf("update order = %v, want the keys, the groups, then the listeners", order)
+	}
+	if len(keys.values) != MaxNodes || keys.values[0].Valid != 0 || keys.values[1] != encodeRouterKey([32]byte{7}) {
+		t.Fatalf("router keys = %#v", keys.values)
+	}
+}
+
+type keyMap struct {
+	values map[uint32]mupRouterKeyV1
+}
+
+func (m *keyMap) Update(key, value interface{}, _ ebpf.MapUpdateFlags) error {
+	m.values[key.(uint32)] = value.(mupRouterKeyV1)
+	return nil
+}
+
+type loggingMap struct {
+	name string
+	log  *[]string
+	next configurationMap
+}
+
+func (m loggingMap) Update(key, value interface{}, flags ebpf.MapUpdateFlags) error {
+	*m.log = append(*m.log, m.name)
+	return m.next.Update(key, value, flags)
 }
 
 func TestApplyPathState(t *testing.T) {

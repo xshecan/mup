@@ -105,6 +105,30 @@ func (*Runtime) SetGroup(GroupSettings) error {
 	return ErrUnsupportedPlatform
 }
 
+func (*Runtime) SetListener(ListenerSettings) error {
+	return ErrUnsupportedPlatform
+}
+
+func (*Runtime) DeleteListener(netip.Addr, uint16) error {
+	return ErrUnsupportedPlatform
+}
+
+func (*Runtime) SetRouterKey(uint8, [32]byte) error {
+	return ErrUnsupportedPlatform
+}
+
+func (*Runtime) ClearRouterKey(uint8) error {
+	return ErrUnsupportedPlatform
+}
+
+func (*Runtime) SetRouterBridge(uint8, RouterBridgeSettings) error {
+	return ErrUnsupportedPlatform
+}
+
+func (*Runtime) ClearRouterBridge(uint8) error {
+	return ErrUnsupportedPlatform
+}
+
 func (*Runtime) ClientRoutes() ([]ClientRoute, error) {
 	return nil, ErrUnsupportedPlatform
 }

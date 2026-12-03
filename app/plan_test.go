@@ -61,11 +61,11 @@ func TestBuildClientPlan(t *testing.T) {
 	plan, err := buildPlan(config.App{Client: &config.Client{
 		AdvertisedIP: netip.MustParseAddr("192.0.2.10"),
 		Groups: []config.Group{
-			{ListenPort: 51820, Mode: config.ModeFailover, Paths: []config.Path{
+			{Name: "alpha", Listen: config.Listen{Port: 51820}, Mode: config.ModeFailover, Paths: []config.Path{
 				{Server: netip.MustParseAddr("198.51.100.1"), ServerPort: 5000, Transport: protocol.TransportUDP, Interface: "eth9"},
 			}},
-			{ListenPort: 51821, Mode: config.ModeRepeater, Paths: []config.Path{
-				{Server: netip.MustParseAddr("198.51.100.2"), ServerPort: 6000, Transport: protocol.TransportICMP, ReturnIP: netip.MustParseAddr("1.1.1.1")},
+			{Name: "beta", Listen: config.Listen{Port: 51821}, Mode: config.ModeRepeater, Paths: []config.Path{
+				{Server: netip.MustParseAddr("198.51.100.2"), ServerPort: 6000, Transport: protocol.TransportICMP, ReturnIP: netip.MustParseAddr("198.18.18.1")},
 			}},
 		},
 	}}, 42, resolver)
@@ -85,13 +85,13 @@ func TestBuildClientPlan(t *testing.T) {
 		t.Fatalf("healthy mask = %#b, want 0b11", plan.client.HealthyMask)
 	}
 	want := []dataplane.GroupSettings{
-		{ListenPort: 51820, Mode: config.ModeFailover, PathMask: 0b01},
-		{ListenPort: 51821, Mode: config.ModeRepeater, PathMask: 0b10},
+		{ID: 0, Mode: config.ModeFailover, PathMask: 0b01},
+		{ID: 1, Mode: config.ModeRepeater, PathMask: 0b10},
 	}
 	if !slices.Equal(plan.client.Groups, want) {
 		t.Fatalf("groups = %#v, want %#v", plan.client.Groups, want)
 	}
-	if got := plan.client.Paths[1]; got.ServerPort != 6000 || got.Priority != 1 || got.Ifindex != 7 || got.ReturnIP != netip.MustParseAddr("1.1.1.1") {
+	if got := plan.client.Paths[1]; got.ServerPort != 6000 || got.Priority != 1 || got.Ifindex != 7 || got.ReturnIP != netip.MustParseAddr("198.18.18.1") {
 		t.Fatalf("second path = %#v", got)
 	}
 }
@@ -101,13 +101,13 @@ func TestBuildServerPlan(t *testing.T) {
 
 	resolver := fakeResolver{
 		routes: map[string]route{
-			"193.24.210.185%": {source: netip.MustParseAddr("192.0.2.5"), ifindex: 4},
+			"198.18.14.185%": {source: netip.MustParseAddr("192.0.2.5"), ifindex: 4},
 		},
 		up: []int{2, 4},
 	}
 	plan, err := buildPlan(config.App{Server: &config.Server{
 		Port:   config.SinglePort(5000),
-		Target: netip.MustParseAddrPort("193.24.210.185:51820"),
+		Target: netip.MustParseAddrPort("198.18.14.185:51820"),
 	}}, 0, resolver)
 	if err != nil {
 		t.Fatalf("buildPlan: %v", err)
@@ -123,8 +123,8 @@ func TestBuildServerPlanDeliversLocalTargetThroughLoopback(t *testing.T) {
 
 	resolver := fakeResolver{
 		routes: map[string]route{
-			"192.0.2.5%":      {source: netip.MustParseAddr("192.0.2.5"), ifindex: 4},
-			"193.24.210.185%": {source: netip.MustParseAddr("192.0.2.5"), ifindex: 4},
+			"192.0.2.5%":     {source: netip.MustParseAddr("192.0.2.5"), ifindex: 4},
+			"198.18.14.185%": {source: netip.MustParseAddr("192.0.2.5"), ifindex: 4},
 		},
 		up:       []int{2, 4},
 		loopback: 1,
@@ -135,7 +135,7 @@ func TestBuildServerPlanDeliversLocalTargetThroughLoopback(t *testing.T) {
 		wantAttach  []int
 	}{
 		{target: "192.0.2.5:51820", wantIfindex: 1, wantAttach: []int{1, 2, 4}},
-		{target: "193.24.210.185:51820", wantIfindex: 4, wantAttach: []int{2, 4}},
+		{target: "198.18.14.185:51820", wantIfindex: 4, wantAttach: []int{2, 4}},
 	} {
 		plan, err := buildPlan(config.App{Server: &config.Server{
 			Port:   config.SinglePort(5000),
@@ -159,9 +159,9 @@ func TestBuildServerPlanTargetIngress(t *testing.T) {
 	mac := net.HardwareAddr{0xbc, 0x24, 0x11, 0xac, 0x91, 0x92}
 	resolver := fakeResolver{
 		routes: map[string]route{
-			"160.119.74.6%":  {source: netip.MustParseAddr("160.119.74.6"), ifindex: 2},
-			"198.51.100.7%":  {source: netip.MustParseAddr("160.119.74.6"), ifindex: 2},
-			"160.119.74.66%": {source: netip.MustParseAddr("160.119.74.66"), ifindex: 3},
+			"198.18.3.6%":   {source: netip.MustParseAddr("198.18.3.6"), ifindex: 2},
+			"198.51.100.7%": {source: netip.MustParseAddr("198.18.3.6"), ifindex: 2},
+			"198.18.3.66%":  {source: netip.MustParseAddr("198.18.3.66"), ifindex: 3},
 		},
 		up:       []int{2, 3},
 		loopback: 1,
@@ -169,7 +169,7 @@ func TestBuildServerPlanTargetIngress(t *testing.T) {
 	}
 	plan, err := buildPlan(config.App{Server: &config.Server{
 		Port:          config.PortRange{First: 9000, Last: 9999},
-		Target:        netip.MustParseAddrPort("160.119.74.6:51820"),
+		Target:        netip.MustParseAddrPort("198.18.3.6:51820"),
 		TargetIngress: true,
 	}}, 0, resolver)
 	if err != nil {
@@ -193,7 +193,7 @@ func TestBuildServerPlanTargetIngress(t *testing.T) {
 	}
 	_, err = buildPlan(config.App{Server: &config.Server{
 		Port:          config.SinglePort(9000),
-		Target:        netip.MustParseAddrPort("160.119.74.66:51820"),
+		Target:        netip.MustParseAddrPort("198.18.3.66:51820"),
 		TargetIngress: true,
 	}}, 0, resolver)
 	if err == nil {
@@ -212,7 +212,7 @@ func TestBuildClientPlanAcceptsRepeater(t *testing.T) {
 	}
 	plan, err := buildPlan(config.App{Client: &config.Client{
 		AdvertisedIP: netip.MustParseAddr("192.0.2.10"),
-		Groups: []config.Group{{ListenPort: 51820, Mode: config.ModeRepeater, Paths: []config.Path{{
+		Groups: []config.Group{{Name: "alpha", Listen: config.Listen{Port: 51820}, Mode: config.ModeRepeater, Paths: []config.Path{{
 			Server:     netip.MustParseAddr("198.51.100.1"),
 			ServerPort: 5000,
 			Transport:  protocol.TransportUDP,

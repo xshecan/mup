@@ -240,8 +240,15 @@ func (r *Runtime) ConfigureClient(settings ClientSettings) error {
 	if r.closed {
 		return fmt.Errorf("configure client: MUP dataplane is closed")
 	}
-	// The slots of a group from the previous run can belong to another group now.
+	// The slots of a group from the previous run can belong to another group
+	// now, and an old listener can name a node that is gone.
+	if err := r.deleteOtherListeners(settings.Listeners); err != nil {
+		return err
+	}
 	if err := r.deleteOtherGroups(settings.Groups); err != nil {
+		return err
+	}
+	if err := r.deleteOtherRouterBridgeTargets(settings.RouterBridges); err != nil {
 		return err
 	}
 	if err := applyConfiguredBuckets(r.clientPathMaps(), settings.Paths); err != nil {
@@ -257,20 +264,73 @@ func (r *Runtime) ConfigureClient(settings ClientSettings) error {
 		downs:          r.objects.ClientDownPaths,
 		pathSrc:        r.objects.ClientPathSrc,
 		downSrc:        r.objects.ClientDownSrc,
+		listeners:      r.objects.ClientListeners,
+		routerKeys:     r.objects.RouterKeys,
+
+		routerBridges:       r.objects.RouterBridges,
+		routerBridgeTargets: r.objects.RouterBridgeByTarget,
 	}, settings)
 }
 
+// deleteOtherRouterBridgeTargets removes the targets of router_bridge_by_target
+// that no bridge of keep has with the same node, so an old target finds no
+// bridge.
+func (r *Runtime) deleteOtherRouterBridgeTargets(keep map[uint8]RouterBridgeSettings) error {
+	targets, err := mapEntries[mupRouterBridgeKeyV1, uint32](r.objects.RouterBridgeByTarget)
+	if err != nil && !errors.Is(err, ebpf.ErrIterationAborted) {
+		return fmt.Errorf("list router bridge targets: %w", err)
+	}
+	wanted := make(map[mupRouterBridgeKeyV1]uint32, len(keep))
+	for node, bridge := range keep {
+		if key, err := routerBridgeKey(bridge.Target); err == nil {
+			wanted[key] = uint32(node)
+		}
+	}
+	for key, node := range targets {
+		if want, ok := wanted[key]; ok && want == node {
+			continue
+		}
+		if err := deleteEntry(r.objects.RouterBridgeByTarget, key); err != nil {
+			return fmt.Errorf("delete router bridge target of node %d: %w", node, err)
+		}
+	}
+	return nil
+}
+
 func (r *Runtime) deleteOtherGroups(keep []GroupSettings) error {
-	groups, err := mapEntries[uint16, mupPathGroupV1](r.objects.PathGroups)
+	groups, err := mapEntries[uint32, mupPathGroupV1](r.objects.PathGroups)
 	if err != nil && !errors.Is(err, ebpf.ErrIterationAborted) {
 		return fmt.Errorf("list path groups: %w", err)
 	}
-	for listenPort := range groups {
-		if slices.ContainsFunc(keep, func(group GroupSettings) bool { return group.ListenPort == listenPort }) {
+	for node := range groups {
+		if slices.ContainsFunc(keep, func(group GroupSettings) bool { return uint32(group.ID) == node }) {
 			continue
 		}
-		if err := deleteEntry(r.objects.PathGroups, listenPort); err != nil {
-			return fmt.Errorf("delete path group of listen port %d: %w", listenPort, err)
+		if err := deleteEntry(r.objects.PathGroups, node); err != nil {
+			return fmt.Errorf("delete path group of node %d: %w", node, err)
+		}
+	}
+	return nil
+}
+
+// deleteOtherListeners removes the listeners that keep does not name.
+func (r *Runtime) deleteOtherListeners(keep []ListenerSettings) error {
+	listeners, err := mapEntries[mupClientListenerKeyV1, mupClientListenerV1](r.objects.ClientListeners)
+	if err != nil && !errors.Is(err, ebpf.ErrIterationAborted) {
+		return fmt.Errorf("list listeners: %w", err)
+	}
+	wanted := make(map[mupClientListenerKeyV1]bool, len(keep))
+	for _, listener := range keep {
+		if key, err := listenerKey(listener.IP, listener.Port); err == nil {
+			wanted[key] = true
+		}
+	}
+	for key := range listeners {
+		if wanted[key] {
+			continue
+		}
+		if err := deleteEntry(r.objects.ClientListeners, key); err != nil {
+			return fmt.Errorf("delete listener %s: %w", listenerName(ipv4FromWord(key.LocalIp), key.Port), err)
 		}
 	}
 	return nil

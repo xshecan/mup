@@ -45,9 +45,9 @@ func TestMupCollectionSpec(t *testing.T) {
 		"path_state":               {ebpf.Array, 1},
 		"duplicate_cache":          {ebpf.LRUHash, 16384},
 		"encap_programs":           {ebpf.ProgramArray, 3},
-		"stats":                    {ebpf.PerCPUArray, 27},
+		"stats":                    {ebpf.PerCPUArray, 29},
 		"events":                   {ebpf.RingBuf, 256 * 1024},
-		"event_limits":             {ebpf.Array, 27},
+		"event_limits":             {ebpf.Array, 29},
 		"client_down_paths":        {ebpf.Array, 8},
 		"client_path_src":          {ebpf.Array, 8},
 		"client_down_src":          {ebpf.Array, 8},
@@ -64,6 +64,11 @@ func TestMupCollectionSpec(t *testing.T) {
 		"server_rate_buckets":      {ebpf.Hash, 32768},
 		"up_reflect_flowlets":      {ebpf.LRUHash, 16384},
 		"reflector_flowlets":       {ebpf.LRUHash, 16384},
+		"client_listeners":         {ebpf.Hash, 16},
+		"router_keys":              {ebpf.Array, MaxNodes},
+		"router_index_node":        {ebpf.LRUHash, 4096},
+		"router_bridges":           {ebpf.Array, MaxNodes},
+		"router_bridge_by_target":  {ebpf.Hash, MaxNodes},
 	}
 	// The per-CPU cursors of the per-packet balance mode gave way to the
 	// flowlet maps.

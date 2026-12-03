@@ -67,7 +67,8 @@ func TestLoadLossAndPreferForms(t *testing.T) {
 client:
   advertise: 192.0.2.10
   servers:
-    - port: 51820
+    - server: n51820
+      listen: 51820
       mode: failover
       tolerance: `+yamlValue+`
       prefer: latency
@@ -91,7 +92,8 @@ func TestLoadLossAndPreferSplit(t *testing.T) {
 client:
   advertise: 192.0.2.10
   servers:
-    - port: 51825
+    - server: n51825
+      listen: 51825
       ingress:
         mode: failover
         tolerance: 5%
@@ -121,7 +123,8 @@ func TestLoadLossAndPreferRefused(t *testing.T) {
 client:
   advertise: 192.0.2.10
   servers:
-    - port: 51825
+    - server: n51825
+      listen: 51825
       ingress:
         mode: ` + ingress + `
         routes:
@@ -139,7 +142,8 @@ client:
 client:
   advertise: 192.0.2.10
   servers:
-    - port: 51825
+    - server: n51825
+      listen: 51825
       tolerance: 5
       ingress:
         routes:
@@ -154,7 +158,8 @@ client:
 client:
   advertise: 192.0.2.10
   servers:
-    - port: 51825
+    - server: n51825
+      listen: 51825
       mode: balancer
       prefer: latency
       routes:
@@ -172,16 +177,16 @@ client:
 func TestGroupValidateLossAndPrefer(t *testing.T) {
 	t.Parallel()
 
-	base := Group{ListenPort: 51820, Paths: []Path{{Server: netip.MustParseAddr("203.0.113.5"), ServerPort: 9000}}}
+	base := Group{Name: "n51820", Listen: Listen{Port: 51820}, Paths: []Path{{Server: netip.MustParseAddr("203.0.113.5"), ServerPort: 9000}}}
 	cases := map[string]struct {
 		edit func(*Group)
 		want string
 	}{
-		"prefer":        {func(g *Group) { g.Prefer = 2 }, "server 51820: invalid prefer 2"},
-		"egress prefer": {func(g *Group) { g.EgressPrefer = 2 }, "server 51820: invalid egress prefer 2"},
-		"max loss":      {func(g *Group) { g.Tolerance = 1001 }, "server 51820: invalid tolerance 1001"},
-		"egress loss":   {func(g *Group) { g.EgressTolerance = 1001 }, "server 51820: invalid egress tolerance 1001"},
-		"no egress":     {func(g *Group) { g.EgressTolerance = 5 }, "server 51820: the egress settings need a group with ingress and egress"},
+		"prefer":        {func(g *Group) { g.Prefer = 2 }, "server n51820: invalid prefer 2"},
+		"egress prefer": {func(g *Group) { g.EgressPrefer = 2 }, "server n51820: invalid egress prefer 2"},
+		"max loss":      {func(g *Group) { g.Tolerance = 1001 }, "server n51820: invalid tolerance 1001"},
+		"egress loss":   {func(g *Group) { g.EgressTolerance = 1001 }, "server n51820: invalid egress tolerance 1001"},
+		"no egress":     {func(g *Group) { g.EgressTolerance = 5 }, "server n51820: the egress settings need a group with ingress and egress"},
 	}
 	for name, tc := range cases {
 		group := base

@@ -27,7 +27,7 @@ type fakeClientDataplane struct {
 	paths      map[int]dataplane.PathSettings
 	mask       uint8
 	generation uint32
-	groups     map[uint16]dataplane.GroupSettings
+	groups     map[uint8]dataplane.GroupSettings
 	attached   []int
 	routes     []dataplane.ClientRoute
 	reflect    map[int][]netip.Addr
@@ -116,7 +116,7 @@ func (f *fakeClientDataplane) SetGroup(group dataplane.GroupSettings) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record("group")
-	f.groups[group.ListenPort] = group
+	f.groups[group.ID] = group
 	return nil
 }
 
@@ -173,9 +173,25 @@ func newControllerFixture(t *testing.T, paths ...string) controllerFixture {
 	return newGroupsFixture(t, testGroup(t, 51820, config.ModeFailover, paths...))
 }
 
+// testServerName gives the server entry of a test group a name from its listen
+// port, so a test can name the group of a port.
+func testServerName(listenPort uint16) string {
+	switch listenPort {
+	case 51820:
+		return "alpha"
+	case 51821:
+		return "beta"
+	case 51822:
+		return "gamma"
+	case 51825:
+		return "delta"
+	}
+	return fmt.Sprintf("s%d", listenPort)
+}
+
 func testGroup(t *testing.T, listenPort uint16, mode config.Mode, paths ...string) config.Group {
 	t.Helper()
-	group := config.Group{ListenPort: listenPort, Mode: mode}
+	group := config.Group{Name: testServerName(listenPort), Listen: config.Listen{Port: listenPort}, Mode: mode}
 	for _, raw := range paths {
 		path, err := config.ParsePath(raw)
 		if err != nil {
@@ -188,12 +204,19 @@ func testGroup(t *testing.T, listenPort uint16, mode config.Mode, paths ...strin
 
 func newGroupsFixture(t *testing.T, groups ...config.Group) controllerFixture {
 	t.Helper()
+	return newRouterFixture(t, nil, groups...)
+}
+
+// newRouterFixture starts a controller for a client with a router, which may
+// be nil.
+func newRouterFixture(t *testing.T, router *config.Router, groups ...config.Group) controllerFixture {
+	t.Helper()
 	client := config.Client{AdvertisedIP: netip.MustParseAddr("192.0.2.10"), Groups: groups}
-	plan, err := buildPlan(config.App{Client: &client}, 42, fakeResolver{catchAll: 2})
+	plan, err := buildPlan(config.App{Client: &client, Router: router}, 42, fakeResolver{catchAll: 2})
 	if err != nil {
 		t.Fatalf("buildPlan: %v", err)
 	}
-	fake := &fakeClientDataplane{paths: map[int]dataplane.PathSettings{}, groups: map[uint16]dataplane.GroupSettings{}}
+	fake := &fakeClientDataplane{paths: map[int]dataplane.PathSettings{}, groups: map[uint8]dataplane.GroupSettings{}}
 	fixture := controllerFixture{
 		dataplane:     fake,
 		conns:         map[config.Path]*fakePathConn{},
@@ -210,7 +233,7 @@ func newGroupsFixture(t *testing.T, groups ...config.Group) controllerFixture {
 		fixture.registrations[int(registration.pathID)] = registration
 		return conn, nil
 	}
-	fixture.controller = newClientController(client, *plan.client, fake, resolver, pathOpener(open), time.Unix(100, 0), discardLogger)
+	fixture.controller = newClientController(client, router, *plan.client, fake, resolver, pathOpener(open), time.Unix(100, 0), discardLogger)
 	fixture.controller.interfaceName = func(ifindex int) string { return "if" + string(rune('0'+ifindex)) }
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -282,7 +305,7 @@ func TestAddPathUsesAFreeSlotAndWaitsForTheFirstACK(t *testing.T) {
 	t.Parallel()
 
 	fixture := newControllerFixture(t, "198.51.100.1:5000/udp", "198.51.100.2:5000/icmp")
-	added, err := fixture.controller.AddPath("198.51.100.4%eth4:5000/icmp", 0)
+	added, err := fixture.controller.AddPath("198.51.100.4%eth4:5000/icmp", "")
 	if err != nil {
 		t.Fatalf("AddPath: %v", err)
 	}
@@ -299,7 +322,7 @@ func TestAddPathUsesAFreeSlotAndWaitsForTheFirstACK(t *testing.T) {
 	if fixture.dataplane.mask != 0b11 {
 		t.Fatalf("mask before the first ACK = %#b, want 0b11", fixture.dataplane.mask)
 	}
-	if got := fixture.dataplane.groups[51820].PathMask; got != 0b111 {
+	if got := fixture.dataplane.groups[0].PathMask; got != 0b111 {
 		t.Fatalf("group mask = %#b, want 0b111", got)
 	}
 	fixture.reply(t, 2, 1)
@@ -321,7 +344,7 @@ func TestAddPathRejectsInvalidPaths(t *testing.T) {
 		{path: "198.51.100.9:5000/udp", want: http.StatusBadRequest},
 	}
 	for _, test := range tests {
-		if _, err := fixture.controller.AddPath(test.path, 0); statusOf(err) != test.want {
+		if _, err := fixture.controller.AddPath(test.path, ""); statusOf(err) != test.want {
 			t.Fatalf("AddPath(%q) error = %v, want status %d", test.path, err, test.want)
 		}
 	}
@@ -336,10 +359,10 @@ func TestAddPathRejectsANinthPath(t *testing.T) {
 		"198.51.100.3%eth4:5000/udp", "198.51.100.3%eth4:5000/icmp",
 		"198.51.100.4:5000/udp",
 	)
-	if _, err := fixture.controller.AddPath("198.51.100.4:5000/icmp", 0); err != nil {
+	if _, err := fixture.controller.AddPath("198.51.100.4:5000/icmp", ""); err != nil {
 		t.Fatalf("AddPath of the eighth path: %v", err)
 	}
-	if _, err := fixture.controller.AddPath("198.51.100.3%eth9:5000/udp", 0); statusOf(err) != http.StatusConflict {
+	if _, err := fixture.controller.AddPath("198.51.100.3%eth9:5000/udp", ""); statusOf(err) != http.StatusConflict {
 		t.Fatalf("AddPath of a ninth path error = %v, want status 409", err)
 	}
 }
@@ -356,7 +379,7 @@ func TestRemovePathClearsHealthBeforeConfiguration(t *testing.T) {
 	if !slices.Equal(fixture.dataplane.log, []string{"state", "group", "clear"}) {
 		t.Fatalf("dataplane updates = %v, want [state group clear]", fixture.dataplane.log)
 	}
-	if got := fixture.dataplane.groups[51820].PathMask; got != 0b10 {
+	if got := fixture.dataplane.groups[0].PathMask; got != 0b10 {
 		t.Fatalf("group mask = %#b, want 0b10", got)
 	}
 	if fixture.dataplane.mask != 0b10 {
@@ -385,7 +408,7 @@ func TestReusedSlotIgnoresProbesOfTheOldPath(t *testing.T) {
 	if err := fixture.controller.RemovePath(1); err != nil {
 		t.Fatalf("RemovePath: %v", err)
 	}
-	added, err := fixture.controller.AddPath("198.51.100.3:5000/udp", 0)
+	added, err := fixture.controller.AddPath("198.51.100.3:5000/udp", "")
 	if err != nil || added.ID != 1 {
 		t.Fatalf("AddPath = %#v, %v, want slot 1", added, err)
 	}
@@ -402,20 +425,20 @@ func TestSetModeChangesInUsePaths(t *testing.T) {
 	t.Parallel()
 
 	fixture := newControllerFixture(t, "198.51.100.1:5000/udp", "198.51.100.2:5000/icmp")
-	if err := fixture.controller.SetMode("sideways", 0); statusOf(err) != http.StatusBadRequest {
+	if err := fixture.controller.SetMode("sideways", ""); statusOf(err) != http.StatusBadRequest {
 		t.Fatalf("SetMode(sideways) error = %v, want status 400", err)
 	}
-	if err := fixture.controller.SetMode("repeater", 0); err != nil {
+	if err := fixture.controller.SetMode("repeater", ""); err != nil {
 		t.Fatalf("SetMode: %v", err)
 	}
 	status, err := fixture.controller.Status()
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
-	if fixture.dataplane.groups[51820].Mode != config.ModeRepeater || status.Client.Groups[0].Mode != "repeater" {
-		t.Fatalf("mode = %v/%q, want repeater", fixture.dataplane.groups[51820].Mode, status.Client.Groups[0].Mode)
+	if fixture.dataplane.groups[0].Mode != config.ModeRepeater || status.Client.Groups[0].Mode != "repeater" {
+		t.Fatalf("mode = %v/%q, want repeater", fixture.dataplane.groups[0].Mode, status.Client.Groups[0].Mode)
 	}
-	if got := fixture.dataplane.groups[51820].PathMask; got != 0b11 {
+	if got := fixture.dataplane.groups[0].PathMask; got != 0b11 {
 		t.Fatalf("SetMode changed the group mask to %#b", got)
 	}
 	for _, path := range status.Client.Paths {
@@ -431,7 +454,7 @@ func TestSetModeChangesInUsePaths(t *testing.T) {
 func twoGroupsFixture(t *testing.T) controllerFixture {
 	t.Helper()
 	first := testGroup(t, 51820, config.ModeFailover, "198.51.100.1:5000/udp", "198.51.100.2:5000/icmp")
-	second := testGroup(t, 51821, config.ModeRepeater, "203.0.113.1:6000/udp via 1.1.1.1", "203.0.113.2:6000/udp via 1.1.1.1")
+	second := testGroup(t, 51821, config.ModeRepeater, "203.0.113.1:6000/udp via 198.18.18.1", "203.0.113.2:6000/udp via 198.18.18.1")
 	return newGroupsFixture(t, first, second)
 }
 
@@ -443,7 +466,7 @@ func TestEachPathRegistersWithTheValuesOfItsGroup(t *testing.T) {
 	if first.listenPort != 51820 || first.returnIP.IsValid() || first.path.ServerPort != 5000 {
 		t.Fatalf("first group registration = %#v", first)
 	}
-	if second.listenPort != 51821 || second.returnIP != netip.MustParseAddr("1.1.1.1") || second.path.ServerPort != 6000 {
+	if second.listenPort != 51821 || second.returnIP != netip.MustParseAddr("198.18.18.1") || second.path.ServerPort != 6000 {
 		t.Fatalf("second group registration = %#v", second)
 	}
 	if first.advertisedIP != second.advertisedIP || first.nonce != second.nonce {
@@ -474,19 +497,19 @@ func TestSetModeChangesOneGroup(t *testing.T) {
 	t.Parallel()
 
 	fixture := twoGroupsFixture(t)
-	if err := fixture.controller.SetMode("repeater", 0); statusOf(err) != http.StatusBadRequest {
+	if err := fixture.controller.SetMode("repeater", ""); statusOf(err) != http.StatusBadRequest {
 		t.Fatalf("SetMode without a group error = %v, want status 400", err)
 	}
-	if err := fixture.controller.SetMode("repeater", 9); statusOf(err) != http.StatusNotFound {
+	if err := fixture.controller.SetMode("repeater", "omega"); statusOf(err) != http.StatusNotFound {
 		t.Fatalf("SetMode with an unknown group error = %v, want status 404", err)
 	}
-	if err := fixture.controller.SetMode("balancer", 51820); err != nil {
+	if err := fixture.controller.SetMode("balancer", "alpha"); err != nil {
 		t.Fatalf("SetMode: %v", err)
 	}
-	if got := fixture.dataplane.groups[51820].Mode; got != config.ModeBalancer {
+	if got := fixture.dataplane.groups[0].Mode; got != config.ModeBalancer {
 		t.Fatalf("first group mode = %v", got)
 	}
-	if _, exists := fixture.dataplane.groups[51821]; exists {
+	if _, exists := fixture.dataplane.groups[1]; exists {
 		t.Fatal("SetMode wrote the other group")
 	}
 }
@@ -495,23 +518,23 @@ func TestAddPathGoesToTheNamedGroup(t *testing.T) {
 	t.Parallel()
 
 	fixture := twoGroupsFixture(t)
-	if _, err := fixture.controller.AddPath("198.51.100.3:7000/udp", 0); statusOf(err) != http.StatusBadRequest {
+	if _, err := fixture.controller.AddPath("198.51.100.3:7000/udp", ""); statusOf(err) != http.StatusBadRequest {
 		t.Fatalf("AddPath without a group error = %v, want status 400", err)
 	}
-	if _, err := fixture.controller.AddPath("198.51.100.3:7000/udp", 9); statusOf(err) != http.StatusNotFound {
+	if _, err := fixture.controller.AddPath("198.51.100.3:7000/udp", "omega"); statusOf(err) != http.StatusNotFound {
 		t.Fatalf("AddPath with an unknown group error = %v, want status 404", err)
 	}
-	if _, err := fixture.controller.AddPath("203.0.113.1:6000/icmp", 51820); statusOf(err) != http.StatusConflict {
+	if _, err := fixture.controller.AddPath("203.0.113.1:6000/icmp", "alpha"); statusOf(err) != http.StatusConflict {
 		t.Fatalf("AddPath of a server of another group error = %v, want status 409", err)
 	}
-	added, err := fixture.controller.AddPath("198.51.100.3:7000/udp via 192.0.2.77", 51821)
+	added, err := fixture.controller.AddPath("198.51.100.3:7000/udp via 192.0.2.77", "beta")
 	if err != nil {
 		t.Fatalf("AddPath: %v", err)
 	}
-	if added.ID != 4 || added.ListenPort != 51821 || added.Port != 7000 || added.ReturnIP != "192.0.2.77" {
+	if added.ID != 4 || added.ServerName != "beta" || added.Port != 7000 || added.ReturnIP != "192.0.2.77" {
 		t.Fatalf("added path = %#v", added)
 	}
-	if got := fixture.dataplane.groups[51821]; got.PathMask != 0b11100 || got.Mode != config.ModeRepeater {
+	if got := fixture.dataplane.groups[1]; got.PathMask != 0b11100 || got.Mode != config.ModeRepeater {
 		t.Fatalf("group settings = %#v", got)
 	}
 	if got := fixture.dataplane.paths[4]; got.ReturnIP != netip.MustParseAddr("192.0.2.77") {
@@ -526,7 +549,7 @@ func TestAddPathKeepsTheReturnPool(t *testing.T) {
 	t.Parallel()
 
 	fixture := newControllerFixture(t, "198.51.100.1:5000/udp")
-	added, err := fixture.controller.AddPath("198.51.100.3:5000/udp via 203.0.113.16/28 per-packet", 0)
+	added, err := fixture.controller.AddPath("198.51.100.3:5000/udp via 203.0.113.16/28 per-packet", "")
 	if err != nil {
 		t.Fatalf("AddPath: %v", err)
 	}
@@ -552,7 +575,7 @@ func TestRemovePathKeepsTheLastPathOfEachGroup(t *testing.T) {
 	if err := fixture.controller.RemovePath(1); err != nil {
 		t.Fatalf("RemovePath: %v", err)
 	}
-	if got := fixture.dataplane.groups[51821].PathMask; got != 0b100 {
+	if got := fixture.dataplane.groups[1].PathMask; got != 0b100 {
 		t.Fatalf("group mask = %#b, want 0b100", got)
 	}
 	if err := fixture.controller.RemovePath(2); statusOf(err) != http.StatusConflict {
@@ -565,17 +588,17 @@ func TestStatusReportsEachGroup(t *testing.T) {
 
 	fixture := twoGroupsFixture(t)
 	fixture.dataplane.routes = []dataplane.ClientRoute{
-		{Token: 1, Local: netip.MustParseAddrPort("192.0.2.10:51820")},
-		{Token: 2, Local: netip.MustParseAddrPort("192.0.2.10:51821")},
-		{Token: 3, Local: netip.MustParseAddrPort("192.0.2.10:51821")},
+		{Token: 1, Local: netip.MustParseAddrPort("192.0.2.10:51820"), Node: 0},
+		{Token: 2, Local: netip.MustParseAddrPort("192.0.2.10:51821"), Node: 1},
+		{Token: 3, Local: netip.MustParseAddrPort("192.0.2.10:51821"), Node: 1},
 	}
 	status, err := fixture.controller.Status()
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
 	want := []api.Group{
-		{ListenPort: 51820, Mode: "failover", Paths: 2, HealthyPaths: 2, Peers: 1},
-		{ListenPort: 51821, Mode: "repeater", Paths: 2, HealthyPaths: 2, Peers: 2},
+		{Server: "alpha", Listen: "51820", WirePort: 51820, Mode: "failover", Paths: 2, HealthyPaths: 2, Peers: 1},
+		{Server: "beta", Listen: "51821", WirePort: 51821, Mode: "repeater", Paths: 2, HealthyPaths: 2, Peers: 2},
 	}
 	if !slices.Equal(status.Client.Groups, want) {
 		t.Fatalf("groups = %#v, want %#v", status.Client.Groups, want)
@@ -598,7 +621,7 @@ func TestPeersReportsInterfaceAndIdleTime(t *testing.T) {
 		t.Fatalf("Peers = %#v, %v", peers, err)
 	}
 	peer := peers.Peers[0]
-	if peer.Token != 7 || peer.Address != "203.0.113.8:41000" || peer.Interface != "if3" || peer.IdleSeconds != 1.5 {
+	if peer.Token != 7 || peer.Server != "alpha" || peer.Address != "203.0.113.8:41000" || peer.Interface != "if3" || peer.IdleSeconds != 1.5 {
 		t.Fatalf("peer = %#v", peer)
 	}
 }
@@ -614,21 +637,21 @@ func TestControllerRunStopsWhenAPathLoopFails(t *testing.T) {
 	path, _ := config.ParsePath("198.51.100.1:5000/udp")
 	client := config.Client{
 		AdvertisedIP: netip.MustParseAddr("192.0.2.10"),
-		Groups:       []config.Group{{ListenPort: 51820, Paths: []config.Path{path}}},
+		Groups:       []config.Group{{Name: "alpha", Listen: config.Listen{Port: 51820}, Paths: []config.Path{path}}},
 	}
 	settings := dataplane.ClientSettings{
 		InstanceNonce: 1,
-		Groups:        []dataplane.GroupSettings{{ListenPort: 51820, PathMask: 1}},
+		Groups:        []dataplane.GroupSettings{{ID: 0, PathMask: 1}},
 		Paths:         []dataplane.PathSettings{{Ifindex: 2, ServerPort: 5000}},
 	}
 	newFake := func() *fakeClientDataplane {
-		return &fakeClientDataplane{paths: map[int]dataplane.PathSettings{}, groups: map[uint16]dataplane.GroupSettings{}}
+		return &fakeClientDataplane{paths: map[int]dataplane.PathSettings{}, groups: map[uint8]dataplane.GroupSettings{}}
 	}
 	want := errors.New("socket closed")
 	open := func(pathRegistration) (pathConn, error) {
 		return failingPathConn{err: want}, nil
 	}
-	controller := newClientController(client, settings, newFake(), fakeResolver{}, pathOpener(open), time.Now(), discardLogger)
+	controller := newClientController(client, nil, settings, newFake(), fakeResolver{}, pathOpener(open), time.Now(), discardLogger)
 	done := make(chan error, 1)
 	go func() { done <- controller.run(context.Background()) }()
 	select {
@@ -642,7 +665,7 @@ func TestControllerRunStopsWhenAPathLoopFails(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	open = func(pathRegistration) (pathConn, error) { return newFakePathConn(), nil }
-	controller = newClientController(client, settings, newFake(), fakeResolver{}, pathOpener(open), time.Now(), discardLogger)
+	controller = newClientController(client, nil, settings, newFake(), fakeResolver{}, pathOpener(open), time.Now(), discardLogger)
 	go func() { done <- controller.run(ctx) }()
 	cancel()
 	select {
@@ -836,13 +859,13 @@ func TestAddPathRejectsAPortRangeThatOverlaps(t *testing.T) {
 	t.Parallel()
 
 	fixture := twoGroupsFixture(t)
-	if _, err := fixture.controller.AddPath("198.51.100.1:4990-5000/udp", 51820); statusOf(err) != http.StatusConflict {
+	if _, err := fixture.controller.AddPath("198.51.100.1:4990-5000/udp", "alpha"); statusOf(err) != http.StatusConflict {
 		t.Fatalf("AddPath of an overlapping range error = %v, want status 409", err)
 	}
-	if _, err := fixture.controller.AddPath("203.0.113.1:5990-6010/icmp", 51820); statusOf(err) != http.StatusConflict {
+	if _, err := fixture.controller.AddPath("203.0.113.1:5990-6010/icmp", "alpha"); statusOf(err) != http.StatusConflict {
 		t.Fatalf("AddPath of a range in a server port of another group error = %v, want status 409", err)
 	}
-	added, err := fixture.controller.AddPath("198.51.100.3:5001-5099/udp", 51820)
+	added, err := fixture.controller.AddPath("198.51.100.3:5001-5099/udp", "alpha")
 	if err != nil {
 		t.Fatalf("AddPath: %v", err)
 	}

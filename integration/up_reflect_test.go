@@ -60,7 +60,8 @@ func TestPrivilegedIngressReflect(t *testing.T) {
   advertise: 10.210.1.1
   control_socket: %s
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       ingress:
         routes:
           - "10.210.1.2:5000/icmp via 10.210.1.3"

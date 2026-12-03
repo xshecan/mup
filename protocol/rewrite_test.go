@@ -310,7 +310,7 @@ func TestIsUDPPartialFindsALocalSocketPacket(t *testing.T) {
 	copy(packet[12:16], loopback.AsSlice())
 	copy(packet[16:20], loopback.AsSlice())
 	// The kernel wrote 0xfeaf for a 148-byte initiation from 127.0.0.1 to
-	// 127.0.0.1 on scx-gw-1.
+	// 127.0.0.1 on a test host.
 	binary.BigEndian.PutUint16(packet[26:28], 0xfeaf)
 	if !IsUDPPartial(packet) {
 		t.Fatal("the pseudo-header sum of a loopback packet is not partial")

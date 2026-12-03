@@ -249,6 +249,37 @@ static __always_inline int mup_rewrite_udp_partial(struct mup_packet *packet,
 }
 
 /*
+ * mup_rewrite_udp_pseudo is the rewrite of a partial UDP packet that keeps
+ * its payload: a router bridge forwards the WireGuard bytes as they are. It
+ * writes the new pseudo-header sum, and the device completes the checksum.
+ */
+static __always_inline int mup_rewrite_udp_pseudo(struct mup_packet *packet,
+						  __be32 source_ip,
+						  __be32 destination_ip,
+						  __u16 source_port,
+						  __u16 destination_port)
+{
+	struct mup_udphdr *udp = packet->l4;
+	const __u8 *ipv4 = (const __u8 *)packet->ipv4;
+	__u32 l4_length = (__u8 *)packet->packet_end - (__u8 *)udp;
+	__u32 sum;
+
+	if ((void *)(udp + 1) > packet->data_end ||
+	    (void *)(udp + 1) > packet->packet_end || l4_length > 0xffff)
+		return -1;
+	packet->ipv4->source = source_ip;
+	packet->ipv4->destination = destination_ip;
+	mup_write_be16(&udp->source, source_port);
+	mup_write_be16(&udp->destination, destination_port);
+	sum = mup_read_be16(ipv4 + 12) + mup_read_be16(ipv4 + 14) +
+	      mup_read_be16(ipv4 + 16) + mup_read_be16(ipv4 + 18) +
+	      MUP_IPPROTO_UDP + l4_length;
+	mup_write_be16((__be16 *)((__u8 *)udp + 6), mup_csum_fold(sum));
+	mup_refresh_ipv4_checksum(packet->ipv4);
+	return 0;
+}
+
+/*
  * A device that completes a CHECKSUM_PARTIAL packet writes the checksum at
  * the UDP checksum offset, which is the ICMP sequence field. A one's
  * complement checksum is valid when the sum of all words is 0xffff, and the

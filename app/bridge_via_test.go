@@ -20,7 +20,7 @@ import (
 )
 
 var (
-	viaBridge = netip.MustParseAddr("5.6.7.8")
+	viaBridge = netip.MustParseAddr("198.18.16.8")
 	viaMember = netip.MustParseAddr("203.0.113.9")
 	viaLocal  = netip.MustParseAddr("203.0.113.5")
 )
@@ -30,7 +30,7 @@ var (
 func egressPathsOfTheFile(t *testing.T, egress string) []config.Path {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "mup.yaml")
-	content := "client:\n  advertise: 192.0.2.10\n  servers:\n    - port: 51820\n      ingress:\n        routes: [198.51.100.1:9000/udp]\n      egress:\n" + egress
+	content := "client:\n  advertise: 192.0.2.10\n  servers:\n    - server: alpha\n      listen: 51820\n      ingress:\n        routes: [198.51.100.1:9000/udp]\n      egress:\n" + egress
 	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
@@ -46,18 +46,18 @@ func TestTheEgressRegisterTellsTheTwoKindsOfEgressBridgeWithAVia(t *testing.T) {
 
 	fixture := newSplitFixture(t)
 	controller := fixture.controller
-	bridgeVia, err := controller.AddEgressBridge("5.6.7.8:9700/udp via 203.0.113.9", 51820)
+	bridgeVia, err := controller.AddEgressBridge("198.18.16.8:9700/udp via 203.0.113.9", "alpha")
 	if err != nil {
 		t.Fatalf("AddEgressBridge: %v", err)
 	}
-	reflects, err := controller.AddEgressPath("198.51.100.1:9701/icmp via 203.0.113.0/28 bridge 5.6.7.9", 51820)
+	reflects, err := controller.AddEgressPath("198.51.100.1:9701/icmp via 203.0.113.0/28 bridge 198.18.16.9", "alpha")
 	if err != nil {
 		t.Fatalf("AddEgressPath: %v", err)
 	}
-	if !bridgeVia.Bridge || !bridgeVia.BridgeVia || bridgeVia.Server != "5.6.7.8" || bridgeVia.ReturnIP != "203.0.113.9" {
+	if !bridgeVia.Bridge || !bridgeVia.BridgeVia || bridgeVia.Server != "198.18.16.8" || bridgeVia.ReturnIP != "203.0.113.9" {
 		t.Fatalf("bridge via path = %#v", bridgeVia)
 	}
-	if !reflects.Bridge || reflects.BridgeVia || reflects.Server != "5.6.7.9" || reflects.ReturnIP != "203.0.113.0/28" {
+	if !reflects.Bridge || reflects.BridgeVia || reflects.Server != "198.18.16.9" || reflects.ReturnIP != "203.0.113.0/28" {
 		t.Fatalf("bridge path that reflects = %#v", reflects)
 	}
 	frames := decodeFrames(t, fixture.registrations[0].egressFrames(1))
@@ -70,7 +70,7 @@ func TestTheEgressRegisterTellsTheTwoKindsOfEgressBridgeWithAVia(t *testing.T) {
 		t.Fatalf("EGRESS_REGISTER of the bridge via path = %#v", viaFrame)
 	}
 	if reflectFrame.Flags != protocol.ControlFlagBridge|protocol.ControlFlagReturnPool ||
-		reflectFrame.EgressServer != netip.MustParseAddr("5.6.7.9") {
+		reflectFrame.EgressServer != netip.MustParseAddr("198.18.16.9") {
 		t.Fatalf("EGRESS_REGISTER of the bridge path that reflects = %#v", reflectFrame)
 	}
 }
@@ -146,7 +146,7 @@ func TestABridgeViaPathIsHealthyAfterAProbeFromTheBridge(t *testing.T) {
 	t.Parallel()
 
 	fixture := newSplitFixture(t)
-	if _, err := fixture.controller.AddEgressBridge("5.6.7.8:9700/icmp via 203.0.113.9", 51820); err != nil {
+	if _, err := fixture.controller.AddEgressBridge("198.18.16.8:9700/icmp via 203.0.113.9", "alpha"); err != nil {
 		t.Fatalf("AddEgressBridge: %v", err)
 	}
 	probe := egressProbe{
@@ -183,24 +183,24 @@ func TestRuntimeEgressPathsMatchTheFile(t *testing.T) {
 	t.Parallel()
 
 	file := egressPathsOfTheFile(t, `        routes:
-          - 198.51.100.1:9701/udp via 203.0.113.9 bridge 5.6.7.8
+          - 198.51.100.1:9701/udp via 203.0.113.9 bridge 198.18.16.8
         bridges:
-          - 5.6.7.8:9702/icmp via 203.0.113.0/28 per-packet
-          - 5.6.7.8:9703/udp
+          - 198.18.16.8:9702/icmp via 203.0.113.0/28 per-packet
+          - 198.18.16.8:9703/udp
 `)
 	fixture := newSplitFixture(t)
 	controller := fixture.controller
 	for index, add := range []func() error{
 		func() error {
-			_, err := controller.AddEgressPath("198.51.100.1:9701/udp via 203.0.113.9 bridge 5.6.7.8", 51820)
+			_, err := controller.AddEgressPath("198.51.100.1:9701/udp via 203.0.113.9 bridge 198.18.16.8", "alpha")
 			return err
 		},
 		func() error {
-			_, err := controller.AddEgressBridge("5.6.7.8:9702/icmp via 203.0.113.0/28 per-packet", 51820)
+			_, err := controller.AddEgressBridge("198.18.16.8:9702/icmp via 203.0.113.0/28 per-packet", "alpha")
 			return err
 		},
 		func() error {
-			_, err := controller.AddEgressBridge("5.6.7.8:9703/udp", 51820)
+			_, err := controller.AddEgressBridge("198.18.16.8:9703/udp", "alpha")
 			return err
 		},
 	} {
@@ -214,7 +214,7 @@ func TestRuntimeEgressPathsMatchTheFile(t *testing.T) {
 			t.Fatalf("runtime path %d = %#v, the file gives %#v", index, got, file[index])
 		}
 	}
-	_, err := controller.AddEgressPath("198.51.100.1:9704/udp bridge 5.6.7.8", 51820)
+	_, err := controller.AddEgressPath("198.51.100.1:9704/udp bridge 198.18.16.8", "alpha")
 	if statusOf(err) != http.StatusBadRequest || !strings.Contains(err.Error(), "needs a via") {
 		t.Fatalf("AddEgressPath with a bridge suffix and no via error = %v", err)
 	}

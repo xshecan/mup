@@ -78,7 +78,8 @@ func TestPrivilegedBridge(t *testing.T) {
   advertise: 10.210.1.1
   control_socket: %s
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       ingress:
         bridges: [10.210.1.4:5000/udp]
       egress:

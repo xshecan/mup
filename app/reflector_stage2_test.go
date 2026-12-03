@@ -20,11 +20,11 @@ func TestProbeReplyFrameNamesTheReflector(t *testing.T) {
 			Server:       netip.MustParseAddr("203.0.113.5"),
 			ServerPort:   5000,
 			Transport:    protocol.TransportUDP,
-			ReturnIP:     netip.MustParseAddr("194.225.72.0"),
+			ReturnIP:     netip.MustParseAddr("198.18.5.0"),
 			ReturnPrefix: 24,
 		},
 	}
-	reflector := netip.MustParseAddr("194.225.72.10")
+	reflector := netip.MustParseAddr("198.18.5.10")
 	packet, err := probeReplyFrame(registration, reflector, 9)
 	if err != nil {
 		t.Fatalf("probeReplyFrame: %v", err)
@@ -55,7 +55,7 @@ func TestReflectorTargetsActiveRefreshAndExpiry(t *testing.T) {
 		nonce:        1,
 		pathID:       0,
 		serverPort:   5000,
-		base:         netip.MustParseAddr("194.225.72.0"),
+		base:         netip.MustParseAddr("198.18.5.0"),
 		prefix:       24,
 	}
 	targets.add(target, now.Add(time.Second))
@@ -77,12 +77,12 @@ func TestReflectorTargetsConfirmOnlyAProbedPool(t *testing.T) {
 	targets := newReflectorTargets()
 	now := time.Now()
 	targets.add(reflectorTarget{
-		advertisedIP: netip.MustParseAddr("91.216.217.188"),
+		advertisedIP: netip.MustParseAddr("198.18.13.188"),
 		listenPort:   51821,
 		nonce:        0xa2d3e1aecf732bd7,
 		pathID:       0,
 		serverPort:   9000,
-		base:         netip.MustParseAddr("94.184.45.48"),
+		base:         netip.MustParseAddr("198.18.11.48"),
 		prefix:       28,
 	}, now.Add(30*time.Second))
 	reply := protocol.ControlFrame{
@@ -91,8 +91,8 @@ func TestReflectorTargetsConfirmOnlyAProbedPool(t *testing.T) {
 		Flags:         protocol.ControlFlagReturnIP,
 		PathID:        0,
 		InstanceNonce: 0xa2d3e1aecf732bd7,
-		AdvertisedIP:  netip.MustParseAddr("91.216.217.188"),
-		ReturnIP:      netip.MustParseAddr("94.184.45.50"),
+		AdvertisedIP:  netip.MustParseAddr("198.18.13.188"),
+		ReturnIP:      netip.MustParseAddr("198.18.11.50"),
 	}
 	if !targets.confirms(reply, now) {
 		t.Fatal("a reply for the probed pool should confirm")
@@ -100,8 +100,8 @@ func TestReflectorTargetsConfirmOnlyAProbedPool(t *testing.T) {
 	tests := map[string]func(*protocol.ControlFrame){
 		"other nonce":       func(f *protocol.ControlFrame) { f.InstanceNonce++ },
 		"other path":        func(f *protocol.ControlFrame) { f.PathID = 1 },
-		"other client":      func(f *protocol.ControlFrame) { f.AdvertisedIP = netip.MustParseAddr("91.216.217.189") },
-		"outside the pool":  func(f *protocol.ControlFrame) { f.ReturnIP = netip.MustParseAddr("94.184.45.64") },
+		"other client":      func(f *protocol.ControlFrame) { f.AdvertisedIP = netip.MustParseAddr("198.18.13.189") },
+		"outside the pool":  func(f *protocol.ControlFrame) { f.ReturnIP = netip.MustParseAddr("198.18.11.64") },
 		"not a probe reply": func(f *protocol.ControlFrame) { f.Type = protocol.ControlRegister },
 	}
 	for name, change := range tests {

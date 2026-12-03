@@ -118,6 +118,51 @@ static __always_inline int parse_ipv4_l4(struct __sk_buff *skb, struct mup_packe
 	return MUP_DROP_NONE;
 }
 
+/*
+ * parse_ipv4_udp_linear parses an IPv4 UDP packet in the linear bytes, with
+ * the checks of parse_ipv4_l4 but without a pull. A global function that
+ * parses a packet again after the program parsed it uses it, so the function
+ * calls no helper that changes the packet data, and the packet pointers of
+ * the program stay valid after the call. It returns MUP_DROP_NONE only for a
+ * UDP packet.
+ */
+static __always_inline int parse_ipv4_udp_linear(struct __sk_buff *skb, struct mup_packet *packet)
+{
+	void *data = (void *)(long)skb->data;
+	void *data_end = (void *)(long)skb->data_end;
+	struct ethhdr *ethernet = data;
+	struct mup_iphdr *ipv4 = (void *)(ethernet + 1);
+	struct mup_udphdr *udp = (void *)(ipv4 + 1);
+	void *packet_end;
+	__u16 total_length;
+
+	if ((void *)(udp + 1) > data_end)
+		return MUP_DROP_MALFORMED_L4;
+	if (mup_read_be16((const __u8 *)&ethernet->protocol) != MUP_ETH_P_IPV4 ||
+	    ipv4->version_ihl != 0x45 || ipv4->protocol != MUP_IPPROTO_UDP ||
+	    (mup_read_be16((const __u8 *)&ipv4->fragment_offset) & 0x3fff))
+		return MUP_TCX_NEXT;
+	total_length = mup_read_be16((const __u8 *)&ipv4->total_length);
+	if (total_length < sizeof(*ipv4) + sizeof(*udp) ||
+	    sizeof(*ethernet) + total_length > skb->len)
+		return MUP_DROP_MALFORMED_IPV4;
+	packet_end = (void *)ipv4 + total_length;
+	if ((void *)udp + mup_read_be16((const __u8 *)&udp->length) != packet_end)
+		return MUP_DROP_MALFORMED_L4;
+	packet->ethernet = ethernet;
+	packet->ipv4 = ipv4;
+	packet->packet_end = packet_end;
+	packet->data_end = data_end;
+	packet->l4 = udp;
+	packet->transport = MUP_TRANSPORT_UDP;
+	packet->source_port = mup_read_be16((const __u8 *)&udp->source);
+	packet->destination_port = mup_read_be16((const __u8 *)&udp->destination);
+	packet->server_port = packet->destination_port;
+	packet->payload = (void *)(udp + 1);
+	packet->payload_length = (__u8 *)packet_end - packet->payload;
+	return MUP_DROP_NONE;
+}
+
 static __always_inline int validate_wg(const struct mup_packet *packet, int expect_peer_token, __u32 *peer_token)
 {
 	if (!mup_payload_fits(packet, 4))

@@ -123,9 +123,9 @@ func newReflectController(t *testing.T) (controllerFixture, map[int]pathRegistra
 	if err != nil {
 		t.Fatalf("buildPlan: %v", err)
 	}
-	fake := &fakeClientDataplane{paths: map[int]dataplane.PathSettings{}, groups: map[uint16]dataplane.GroupSettings{}}
+	fake := &fakeClientDataplane{paths: map[int]dataplane.PathSettings{}, groups: map[uint8]dataplane.GroupSettings{}}
 	controls := &fakeControls{registrations: map[int]pathRegistration{}}
-	controller := newClientController(client, *plan.client, fake, fakeResolver{catchAll: 2}, controls, time.Unix(100, 0), discardLogger)
+	controller := newClientController(client, nil, *plan.client, fake, fakeResolver{catchAll: 2}, controls, time.Unix(100, 0), discardLogger)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	if err := controller.start(ctx); err != nil {
@@ -183,7 +183,7 @@ func TestAReflectPathAddedAtRunTimeEntersThePathMaskOnlyAfterItsFirstMemberList(
 
 	fixture, _ := newReflectController(t)
 	controls := fixture.controller.controls.(*fakeControls)
-	added, err := fixture.controller.AddPath("198.51.100.1:9001/udp via 203.0.113.8", 51820)
+	added, err := fixture.controller.AddPath("198.51.100.1:9001/udp via 203.0.113.8", "alpha")
 	if err != nil {
 		t.Fatalf("AddPath: %v", err)
 	}

@@ -22,14 +22,14 @@ const maxRequestBytes = 4096
 type clientAPI interface {
 	Status() (api.Status, error)
 	Paths() ([]api.Path, error)
-	AddPath(raw string, listenPort uint16) (api.Path, error)
-	AddBridge(raw string, listenPort uint16) (api.Path, error)
+	AddPath(raw, server string) (api.Path, error)
+	AddBridge(raw, server string) (api.Path, error)
 	RemovePath(id int) error
-	SetMode(raw string, listenPort uint16) error
-	AddEgressPath(raw string, listenPort uint16) (api.Path, error)
-	AddEgressBridge(raw string, listenPort uint16) (api.Path, error)
+	SetMode(raw, server string) error
+	AddEgressPath(raw, server string) (api.Path, error)
+	AddEgressBridge(raw, server string) (api.Path, error)
 	RemoveEgressPath(id int) error
-	SetEgressMode(raw string, listenPort uint16) error
+	SetEgressMode(raw, server string) error
 	Peers() (api.PeerList, error)
 	Members() (api.MemberList, error)
 }
@@ -151,7 +151,7 @@ func (h apiHandler) addPath(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	var add func(string, uint16) (api.Path, error)
+	var add func(string, string) (api.Path, error)
 	switch {
 	case request.Egress && request.Bridge:
 		add = h.client.AddEgressBridge
@@ -162,7 +162,7 @@ func (h apiHandler) addPath(w http.ResponseWriter, r *http.Request) {
 	default:
 		add = h.client.AddPath
 	}
-	value, err := add(request.Path, request.ListenPort)
+	value, err := add(request.Path, request.Server)
 	writeResult(w, http.StatusCreated, value, err)
 }
 
@@ -199,7 +199,7 @@ func (h apiHandler) setMode(w http.ResponseWriter, r *http.Request) {
 	if request.Egress {
 		set = h.client.SetEgressMode
 	}
-	if err := set(request.Mode, request.ListenPort); err != nil {
+	if err := set(request.Mode, request.Server); err != nil {
 		writeError(w, err)
 		return
 	}

@@ -84,7 +84,8 @@ func runIngressReflectWithoutADirectPath(t *testing.T, prefix, ingress, egress s
   advertise: %s.1.1
   control_socket: %s
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       ingress:
         routes:
           - "%s"

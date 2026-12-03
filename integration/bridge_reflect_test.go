@@ -139,7 +139,8 @@ func runEgressBridgeReflect(t *testing.T, prefix string, allowed bool) {
   advertise: %s
   control_socket: %s
   servers:
-    - port: 51820
+    - server: alpha
+      listen: 51820
       ingress:
         routes:
           - "%s:5000/udp"

@@ -34,13 +34,16 @@ func TestDecodeClientRouteUsesTheNewestTimestamp(t *testing.T) {
 	}
 	route := decodeClientRoute(
 		endpoint,
-		mupPeerTokenValueV1{PeerToken: 17, LastSeenNs: uint64(10 * time.Second)},
+		mupPeerTokenValueV1{PeerToken: 17, Node: 3, LastSeenNs: uint64(10 * time.Second)},
 		mupPeerEndpointValueV1{Endpoint: endpoint, Ifindex: 3, LastSeenNs: uint64(12 * time.Second)},
 		true,
 		uint64(15*time.Second),
 	)
 	if route.Token != 17 || route.Peer != netip.AddrPortFrom(peer, 41000) || route.Local != netip.AddrPortFrom(local, 51820) {
 		t.Fatalf("route = %#v", route)
+	}
+	if route.Node != 3 {
+		t.Fatalf("route node = %d, want 3", route.Node)
 	}
 	if route.Ifindex != 3 || route.Idle != 3*time.Second {
 		t.Fatalf("route interface/idle = %d/%v, want 3/3s", route.Ifindex, route.Idle)
@@ -112,7 +115,7 @@ func TestDecodeRegisteredPath(t *testing.T) {
 func TestDecodeReturnPool(t *testing.T) {
 	t.Parallel()
 
-	base := netip.MustParseAddr("94.184.45.48")
+	base := netip.MustParseAddr("198.18.11.48")
 	client := mupClientKeyV1{AdvertisedIp: mustWord(t, netip.MustParseAddr("192.0.2.10")), InstanceNonce: 3}
 	path := decodeRegisteredPath(
 		mupRegisteredPathKeyV1{

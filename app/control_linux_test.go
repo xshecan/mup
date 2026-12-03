@@ -322,10 +322,10 @@ func TestAcceptRegistrationReportsAPoolWithoutReflector(t *testing.T) {
 	frame, err := registrationFrame(pathRegistration{
 		advertisedIP: client,
 		listenPort:   51821,
-		returnIP:     netip.MustParseAddr("188.229.116.16"),
+		returnIP:     netip.MustParseAddr("198.18.15.16"),
 		path: config.Path{
 			Server: local, ServerPort: 9002, Transport: protocol.TransportUDP,
-			ReturnIP: netip.MustParseAddr("188.229.116.16"), ReturnPrefix: 30,
+			ReturnIP: netip.MustParseAddr("198.18.15.16"), ReturnPrefix: 30,
 		},
 		nonce:  1,
 		pathID: 4,

@@ -150,7 +150,8 @@ func repeaterClientCollection(t *testing.T) *ebpf.Collection {
 	}
 	advertised := mustTestWord(t, zeroAdvertised)
 	put("client_config", uint32(0), mupClientConfigV1{InstanceNonce: 7, AdvertisedIp: advertised})
-	put("path_groups", uint16(51820), mupPathGroupV1{Mode: 2, PathMask: 0b101})
+	put("path_groups", uint32(0), mupPathGroupV1{Mode: 2, PathMask: 0b101})
+	putTestListener(t, collection, 51820, 0)
 	for _, slot := range []uint32{0, 2} {
 		put("path_config", slot, mupPathConfigV1{
 			DestinationIp: mustTestWord(t, zeroServer), SourceIp: advertised,

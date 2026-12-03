@@ -247,7 +247,8 @@ func egressClientCollection(t *testing.T, flags uint8) *ebpf.Collection {
 	}
 	advertised := mustTestWord(t, egressClientAdvertised)
 	put("client_config", uint32(0), mupClientConfigV1{InstanceNonce: 7, AdvertisedIp: advertised})
-	put("path_groups", uint16(51820), mupPathGroupV1{PathMask: 1, DownMask: 0b11, Flags: flags})
+	put("path_groups", uint32(0), mupPathGroupV1{PathMask: 1, DownMask: 0b11, Flags: flags})
+	putTestListener(t, collection, 51820, 0)
 	put("path_config", uint32(0), mupPathConfigV1{
 		DestinationIp: mustTestWord(t, egressIngressServer), SourceIp: advertised,
 		Ifindex: 1, ServerPort: 9000, Transport: uint8(protocol.TransportUDP),

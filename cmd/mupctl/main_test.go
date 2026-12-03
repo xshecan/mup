@@ -25,13 +25,13 @@ func clientStatus() api.Status {
 			Peers:        14,
 			TokensFree:   4081,
 			Groups: []api.Group{
-				{ListenPort: 51820, Mode: "failover", Paths: 2, HealthyPaths: 2, Peers: 12},
-				{ListenPort: 51821, Mode: "repeater", Paths: 1, Peers: 2},
+				{Server: "alpha", Listen: "51820", WirePort: 51820, Mode: "failover", Paths: 2, HealthyPaths: 2, Peers: 12},
+				{Server: "beta", Router: true, WirePort: 51900, Mode: "repeater", Paths: 1, Peers: 2},
 			},
 			Paths: []api.Path{
-				{ID: 0, ListenPort: 51820, Server: "203.0.113.5", Port: 5000, Transport: "udp", Interface: "eth0", Healthy: true, InUse: true, LastACK: testNow.Add(-4 * time.Second), RTTSeconds: 0.0123},
-				{ID: 1, ListenPort: 51820, Server: "203.0.113.6", Port: 5000, Transport: "icmp", Interface: "eth1", Healthy: true, Priority: 1},
-				{ID: 2, ListenPort: 51821, Server: "198.51.100.7", Port: 6000, Transport: "udp", ReturnIP: "1.1.1.1", Priority: 2, Misses: 3},
+				{ID: 0, ServerName: "alpha", Server: "203.0.113.5", Port: 5000, Transport: "udp", Interface: "eth0", Healthy: true, InUse: true, LastACK: testNow.Add(-4 * time.Second), RTTSeconds: 0.0123},
+				{ID: 1, ServerName: "alpha", Server: "203.0.113.6", Port: 5000, Transport: "icmp", Interface: "eth1", Healthy: true, Priority: 1},
+				{ID: 2, ServerName: "beta", Server: "198.51.100.7", Port: 6000, Transport: "udp", ReturnIP: "198.18.18.1", Priority: 2, Misses: 3},
 			},
 		},
 		Drops: []api.Drop{
@@ -56,26 +56,26 @@ func fakeDaemon(t *testing.T, status api.Status) *api.DaemonClient {
 	mux.HandleFunc("POST /v1/paths", func(w http.ResponseWriter, r *http.Request) {
 		var request api.AddPathRequest
 		_ = json.NewDecoder(r.Body).Decode(&request)
-		if request.ListenPort == 0 {
-			reply(w, http.StatusBadRequest, api.Error{Error: "the client has 2 groups, so choose one with its listen port"})
+		if request.Server == "" {
+			reply(w, http.StatusBadRequest, api.Error{Error: "the client has 2 servers, so choose one by its name"})
 			return
 		}
 		if request.Bridge {
-			reply(w, http.StatusCreated, api.Path{ID: 5, Bridge: true, Direction: map[bool]string{true: "egress", false: "ingress"}[request.Egress], ListenPort: request.ListenPort, Server: "5.6.7.8", Port: 9600, Transport: "udp"})
+			reply(w, http.StatusCreated, api.Path{ID: 5, Bridge: true, Direction: map[bool]string{true: "egress", false: "ingress"}[request.Egress], ServerName: request.Server, Server: "198.18.16.8", Port: 9600, Transport: "udp"})
 			return
 		}
 		if request.Egress {
-			reply(w, http.StatusCreated, api.Path{ID: 4, Direction: "egress", ListenPort: request.ListenPort, Server: "203.0.113.8", Port: 9300, Transport: "udp", ReturnIP: "198.51.100.0/28"})
+			reply(w, http.StatusCreated, api.Path{ID: 4, Direction: "egress", ServerName: request.Server, Server: "203.0.113.8", Port: 9300, Transport: "udp", ReturnIP: "198.51.100.0/28"})
 			return
 		}
-		reply(w, http.StatusCreated, api.Path{ID: 3, ListenPort: request.ListenPort, Server: "203.0.113.8", Port: 5000, Transport: "icmp"})
+		reply(w, http.StatusCreated, api.Path{ID: 3, ServerName: request.Server, Server: "203.0.113.8", Port: 5000, Transport: "icmp"})
 	})
 	mux.HandleFunc("DELETE /v1/drops", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("PUT /v1/mode", func(w http.ResponseWriter, r *http.Request) {
 		var request api.ModeRequest
 		_ = json.NewDecoder(r.Body).Decode(&request)
-		if request.ListenPort != 51821 {
-			reply(w, http.StatusNotFound, api.Error{Error: "no group has that listen port"})
+		if request.Server != "beta" {
+			reply(w, http.StatusNotFound, api.Error{Error: "the client has no server with that name"})
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -134,13 +134,13 @@ func TestStatusShowsTheClientOverview(t *testing.T) {
 		"Paths:    2/3 healthy, generation 7",
 		"Tokens:   14/4095",
 		"Drops:    37 (NO_PATH 30, WG_LENGTH 7)",
-		"GROUP   MODE       PATHS         PEERS",
-		"51820   failover   2/2 healthy   12",
-		"51821   repeater   0/1 healthy   2",
-		"ID   GROUP   SERVER              TRANSPORT   VIA       INTERFACE   STATE       SEEN     RTT",
-		"0    51820   203.0.113.5:5000    udp         -         eth0        active      4s ago   12.3ms",
-		"1    51820   203.0.113.6:5000    icmp        -         eth1        standby     never    -",
-		"2    51821   198.51.100.7:6000   udp         1.1.1.1   -           unhealthy   never    -",
+		"SERVER   LISTEN   MODE       PATHS         PEERS",
+		"alpha    51820    failover   2/2 healthy   12",
+		"beta     router   repeater   0/1 healthy   2",
+		"ID   SERVER   ADDRESS             TRANSPORT   VIA           INTERFACE   STATE       SEEN     RTT",
+		"0    alpha    203.0.113.5:5000    udp         -             eth0        active      4s ago   12.3ms",
+		"1    alpha    203.0.113.6:5000    icmp        -             eth1        standby     never    -",
+		"2    beta     198.51.100.7:6000   udp         198.18.18.1   -           unhealthy   never    -",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Fatalf("status output misses %q:\n%s", want, stdout)
@@ -201,10 +201,10 @@ func TestPathCommands(t *testing.T) {
 	t.Parallel()
 
 	daemon := fakeDaemon(t, clientStatus())
-	if code, stdout, _ := runCommand(t, daemon, "add", "path", "203.0.113.8:5000/icmp", "--group", "51821"); code != 0 || !strings.Contains(stdout, "path/3 created in group 51821") {
+	if code, stdout, _ := runCommand(t, daemon, "add", "path", "203.0.113.8:5000/icmp", "--server", "beta"); code != 0 || !strings.Contains(stdout, "path/3 created in server beta") {
 		t.Fatalf("add path = %d, %q", code, stdout)
 	}
-	if code, _, stderr := runCommand(t, daemon, "add", "path", "203.0.113.8:5000/icmp"); code != 1 || !strings.Contains(stderr, "choose one with its listen port") {
+	if code, _, stderr := runCommand(t, daemon, "add", "path", "203.0.113.8:5000/icmp"); code != 1 || !strings.Contains(stderr, "choose one by its name") {
 		t.Fatalf("add path without a group = %d, %q", code, stderr)
 	}
 	if code, stdout, _ := runCommand(t, daemon, "delete", "path", "2"); code != 0 || stdout != "path/2 deleted\n" {
@@ -220,13 +220,13 @@ func TestGroupCommands(t *testing.T) {
 
 	daemon := fakeDaemon(t, clientStatus())
 	code, stdout, stderr := runCommand(t, daemon, "get", "groups")
-	if code != 0 || !strings.Contains(stdout, "51821   repeater   0/1 healthy") {
+	if code != 0 || !strings.Contains(stdout, "beta     router   repeater   0/1 healthy") {
 		t.Fatalf("get groups = %d, %q, %q", code, stdout, stderr)
 	}
-	if code, stdout, stderr := runCommand(t, daemon, "set", "mode", "repeater", "--group=51821"); code != 0 || stdout != "mode set to repeater\n" {
+	if code, stdout, stderr := runCommand(t, daemon, "set", "mode", "repeater", "--server=beta"); code != 0 || stdout != "mode set to repeater\n" {
 		t.Fatalf("set mode = %d, %q, %q", code, stdout, stderr)
 	}
-	if code, _, stderr := runCommand(t, daemon, "set", "mode", "repeater"); code != 1 || !strings.Contains(stderr, "listen port") {
+	if code, _, stderr := runCommand(t, daemon, "set", "mode", "repeater"); code != 1 || !strings.Contains(stderr, "server with that name") {
 		t.Fatalf("set mode without a group = %d, %q", code, stderr)
 	}
 	server := fakeDaemon(t, api.Status{Role: api.RoleServer, Server: &api.ServerStatus{Port: 5000}})
@@ -255,7 +255,7 @@ func TestParseOptionsAcceptsFlagsAnywhere(t *testing.T) {
 	if opts.socket != "/tmp/m.sock" || opts.output != "wide" || !opts.watch || strings.Join(opts.args, " ") != "get paths" {
 		t.Fatalf("options = %#v", opts)
 	}
-	for _, args := range [][]string{{"--output"}, {"-o", "yaml", "status"}, {"--color", "status"}, {"--group", "x"}, {"--group", "0"}, {"--group", "70000"}} {
+	for _, args := range [][]string{{"--output"}, {"-o", "yaml", "status"}, {"--color", "status"}, {"--server"}, {"--server", "Bad_Name"}, {"--server", ""}, {"--group", "51820"}} {
 		if _, err := parseOptions(args); err == nil {
 			t.Fatalf("parseOptions(%q) unexpectedly succeeded", args)
 		}
@@ -280,8 +280,8 @@ func TestParseCommandRejectsInvalidCommands(t *testing.T) {
 	if _, err := parseCommand(options{args: []string{"add", "path", "x"}, watch: true}); err == nil {
 		t.Fatal("--watch with add unexpectedly succeeded")
 	}
-	if _, err := parseCommand(options{args: []string{"status"}, group: 51820}); err == nil {
-		t.Fatal("--group with status unexpectedly succeeded")
+	if _, err := parseCommand(options{args: []string{"status"}, server: "alpha"}); err == nil {
+		t.Fatal("--server with status unexpectedly succeeded")
 	}
 }
 
@@ -356,8 +356,8 @@ func TestWidePathsShowThePortRange(t *testing.T) {
 
 	var out bytes.Buffer
 	printPaths(&out, []api.Path{
-		{ID: 0, ListenPort: 51820, Server: "203.0.113.5", Port: 9417, FirstPort: 9000, LastPort: 9999, Transport: "udp"},
-		{ID: 1, ListenPort: 51820, Server: "203.0.113.6", Port: 5000, Transport: "icmp", Priority: 1},
+		{ID: 0, ServerName: "alpha", Server: "203.0.113.5", Port: 9417, FirstPort: 9000, LastPort: 9999, Transport: "udp"},
+		{ID: 1, ServerName: "alpha", Server: "203.0.113.6", Port: 5000, Transport: "icmp", Priority: 1},
 	}, true, testNow)
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	if len(lines) != 3 || !strings.Contains(lines[0], "PORTS") {

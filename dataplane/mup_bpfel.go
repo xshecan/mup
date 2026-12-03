@@ -59,6 +59,20 @@ type mupClientKeyV1 struct {
 	InstanceNonce uint64
 }
 
+type mupClientListenerKeyV1 struct {
+	_       structs.HostLayout
+	LocalIp uint32
+	Port    uint16
+	Padding uint16
+}
+
+type mupClientListenerV1 struct {
+	_        structs.HostLayout
+	NodeMask uint8
+	Routed   uint8
+	Padding  uint16
+}
+
 type mupCsumScratch struct {
 	_     structs.HostLayout
 	Bytes [512]uint8
@@ -200,12 +214,15 @@ type mupPeerEndpointValueV1 struct {
 	Endpoint   mupPeerEndpointKeyV1
 	Ifindex    uint32
 	LastSeenNs uint64
+	Node       uint8
+	Padding    [7]uint8
 }
 
 type mupPeerTokenValueV1 struct {
 	_          structs.HostLayout
 	PeerToken  uint32
-	Padding    uint32
+	Node       uint8
+	Padding    [3]uint8
 	LastSeenNs uint64
 }
 
@@ -277,6 +294,39 @@ type mupRegistrationValueV1 struct {
 	Flags       uint8
 	PathCount   uint8
 	ExpiresAtNs uint64
+}
+
+type mupRouterBridgeKeyV1 struct {
+	_       structs.HostLayout
+	Ip      uint32
+	Port    uint16
+	Padding uint16
+}
+
+type mupRouterBridgeV1 struct {
+	_          structs.HostLayout
+	TargetIp   uint32
+	SourceIp   uint32
+	TargetPort uint16
+	Padding    uint16
+	Ifindex    uint32
+	Valid      uint32
+}
+
+type mupRouterKeyV1 struct {
+	_       structs.HostLayout
+	H       [8]uint32
+	Valid   uint32
+	Padding uint32
+}
+
+type mupRouterScratch struct {
+	_     structs.HostLayout
+	H     [8]uint32
+	V     [16]uint32
+	M     [16]uint32
+	Words [32]uint32
+	Mac   [4]uint32
 }
 
 type mupSendScratch struct {
@@ -364,6 +414,7 @@ const (
 	mupMapClientDownSrc            = "client_down_src"
 	mupMapClientDuplicateCache     = "client_duplicate_cache"
 	mupMapClientEndpointByToken    = "client_endpoint_by_token"
+	mupMapClientListeners          = "client_listeners"
 	mupMapClientPathCounters       = "client_path_counters"
 	mupMapClientPathSrc            = "client_path_src"
 	mupMapClientPeerByEndpoint     = "client_peer_by_endpoint"
@@ -384,6 +435,11 @@ const (
 	mupMapReflectorPools           = "reflector_pools"
 	mupMapRegisteredPaths          = "registered_paths"
 	mupMapRegistrationByKey        = "registration_by_key"
+	mupMapRouterBridgeByTarget     = "router_bridge_by_target"
+	mupMapRouterBridges            = "router_bridges"
+	mupMapRouterIndexNode          = "router_index_node"
+	mupMapRouterKeys               = "router_keys"
+	mupMapRouterScratch            = "router_scratch"
 	mupMapSendScratch              = "send_scratch"
 	mupMapServerConfig             = "server_config"
 	mupMapServerDownGroups         = "server_down_groups"
@@ -472,6 +528,7 @@ type mupMapSpecs struct {
 	ClientDownSrc         *ebpf.MapSpec `ebpf:"client_down_src"`
 	ClientDuplicateCache  *ebpf.MapSpec `ebpf:"client_duplicate_cache"`
 	ClientEndpointByToken *ebpf.MapSpec `ebpf:"client_endpoint_by_token"`
+	ClientListeners       *ebpf.MapSpec `ebpf:"client_listeners"`
 	ClientPathCounters    *ebpf.MapSpec `ebpf:"client_path_counters"`
 	ClientPathSrc         *ebpf.MapSpec `ebpf:"client_path_src"`
 	ClientPeerByEndpoint  *ebpf.MapSpec `ebpf:"client_peer_by_endpoint"`
@@ -492,6 +549,11 @@ type mupMapSpecs struct {
 	ReflectorPools        *ebpf.MapSpec `ebpf:"reflector_pools"`
 	RegisteredPaths       *ebpf.MapSpec `ebpf:"registered_paths"`
 	RegistrationByKey     *ebpf.MapSpec `ebpf:"registration_by_key"`
+	RouterBridgeByTarget  *ebpf.MapSpec `ebpf:"router_bridge_by_target"`
+	RouterBridges         *ebpf.MapSpec `ebpf:"router_bridges"`
+	RouterIndexNode       *ebpf.MapSpec `ebpf:"router_index_node"`
+	RouterKeys            *ebpf.MapSpec `ebpf:"router_keys"`
+	RouterScratch         *ebpf.MapSpec `ebpf:"router_scratch"`
 	SendScratch           *ebpf.MapSpec `ebpf:"send_scratch"`
 	ServerConfig          *ebpf.MapSpec `ebpf:"server_config"`
 	ServerDownGroups      *ebpf.MapSpec `ebpf:"server_down_groups"`
@@ -542,6 +604,7 @@ type mupMaps struct {
 	ClientDownSrc         *ebpf.Map `ebpf:"client_down_src"`
 	ClientDuplicateCache  *ebpf.Map `ebpf:"client_duplicate_cache"`
 	ClientEndpointByToken *ebpf.Map `ebpf:"client_endpoint_by_token"`
+	ClientListeners       *ebpf.Map `ebpf:"client_listeners"`
 	ClientPathCounters    *ebpf.Map `ebpf:"client_path_counters"`
 	ClientPathSrc         *ebpf.Map `ebpf:"client_path_src"`
 	ClientPeerByEndpoint  *ebpf.Map `ebpf:"client_peer_by_endpoint"`
@@ -562,6 +625,11 @@ type mupMaps struct {
 	ReflectorPools        *ebpf.Map `ebpf:"reflector_pools"`
 	RegisteredPaths       *ebpf.Map `ebpf:"registered_paths"`
 	RegistrationByKey     *ebpf.Map `ebpf:"registration_by_key"`
+	RouterBridgeByTarget  *ebpf.Map `ebpf:"router_bridge_by_target"`
+	RouterBridges         *ebpf.Map `ebpf:"router_bridges"`
+	RouterIndexNode       *ebpf.Map `ebpf:"router_index_node"`
+	RouterKeys            *ebpf.Map `ebpf:"router_keys"`
+	RouterScratch         *ebpf.Map `ebpf:"router_scratch"`
 	SendScratch           *ebpf.Map `ebpf:"send_scratch"`
 	ServerConfig          *ebpf.Map `ebpf:"server_config"`
 	ServerDownGroups      *ebpf.Map `ebpf:"server_down_groups"`
@@ -588,6 +656,7 @@ func (m *mupMaps) Close() error {
 		m.ClientDownSrc,
 		m.ClientDuplicateCache,
 		m.ClientEndpointByToken,
+		m.ClientListeners,
 		m.ClientPathCounters,
 		m.ClientPathSrc,
 		m.ClientPeerByEndpoint,
@@ -608,6 +677,11 @@ func (m *mupMaps) Close() error {
 		m.ReflectorPools,
 		m.RegisteredPaths,
 		m.RegistrationByKey,
+		m.RouterBridgeByTarget,
+		m.RouterBridges,
+		m.RouterIndexNode,
+		m.RouterKeys,
+		m.RouterScratch,
 		m.SendScratch,
 		m.ServerConfig,
 		m.ServerDownGroups,

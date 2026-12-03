@@ -181,12 +181,14 @@ func TestLoadReadsTheBandwidthOfEveryEntry(t *testing.T) {
 	t.Parallel()
 
 	groups := loadClientGroups(t, `
-    - port: 51820
+    - server: n51820
+      listen: 51820
       mode: balancer
       routes:
         - 203.0.113.5:9000/udp bw 10mbit
         - 203.0.113.5:9001/icmp via 198.51.100.0/28 per-packet bw 10mbit per-member
-    - port: 51821
+    - server: n51821
+      listen: 51821
       ingress:
         routes:
           - 203.0.113.6:9000/udp bw 20mbit
@@ -254,7 +256,8 @@ func TestLoadRefusesABandwidthPerMemberWithoutAVia(t *testing.T) {
 	_, err := Load(writeFile(t, `client:
   advertise: 192.0.2.10
   servers:
-    - port: 51820
+    - server: n51820
+      listen: 51820
       ingress:
         routes: [203.0.113.5:9000/udp]
       egress:
